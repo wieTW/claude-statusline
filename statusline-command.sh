@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Reference: https://github.com/Raymondhou0917/claude-code-resources/blob/master/starter-kit/06-statusline.md
 # Claude Code statusline — reads JSON from stdin, prints a single colored status line, plus one subagent summary line below
-# it while this session's subagent state is fresh (see SUB_LINE_POS and read_sub_state in lib/collect.sh).
+# it for a session that has counted agents: running ones from this session's subagent state while it is fresh, finished ones
+# (resumable / gone) from the token cache, so the line stays after every agent has finished (see SUB_LINE_POS, read_sub_state
+# and read_tokens in lib/collect.sh, build_sub_line in lib/render.sh).
 # Left: path + resource state (model / ctx / quota) + last-message time; right: git / session, right-aligned to the terminal edge.
 # A │ separator sits at the left/right junction (reads as " │ ", matching in-segment separators); when the line doesn't fit,
 # the left part is kept whole and the name is truncated with … on the right — never overflows and gets hard-cut by the
@@ -98,15 +100,17 @@ collect_status     # git×3 + effort scan collected concurrently, blocking until
 read_theme         # the theme/width jobs are long done by now (covered by the two steps above), zero wait
 read_width
 reconcile_read     # reap the reconcile job: adopt the freshest used% any session has seen for this window (numeric-guarded)
-read_tokens        # read this session's cached token totals (tiny file; the heavy sum runs only in the bg job above)
+read_tokens        # read this session's cached token totals and agent counts (agents_top / agents_gone / reused, twelve-field
+                   # line; tiny file, builtins only; the heavy sum and the counting run only in the bg job above)
 read_quota_field   # alternate-billing quota (one tiny file; returns immediately unless SL_QUOTA_MATCH is set and matches)
-read_sub_state     # this session's subagent counts for the summary line (~/.claude/sl-subagents/<session_id>, written by
-                   # subagent-status-line.sh): builtins only, zero forks; absent unless fresh, well-formed and non-zero
+read_sub_state     # this session's panel classes for the summary line (~/.claude/sl-subagents/<session_id>, written by
+                   # subagent-status-line.sh): builtins only, zero forks; left empty (counted as 0) unless fresh, well-formed and non-zero
 
 load_palette
 build_left
 build_right
-build_sub_line     # "" when there is no usable subagent state → nothing at all is printed for it (no blank, no escape-only line)
+build_sub_line     # "" when the summary-line total is 0 (no usable state and no counted agent; a reuse count alone included) →
+                   # nothing at all is printed for it (no blank, no escape-only line)
 [ -z "$_subline" ] || [ "$SUB_LINE_POS" = below ] || printf '%s\n' "$_subline"
 render_line
 [ -z "$_subline" ] || [ "$SUB_LINE_POS" != below ] || printf '%s\n' "$_subline"
