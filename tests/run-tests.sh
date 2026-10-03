@@ -28,6 +28,17 @@ printf '{"type":"user","message":{"role":"user","content":"<local-command-stdout
 # "branch only, no dirty, no diffstat" segment. Using the live repo ($SL) would make the segment width track this
 # checkout's uncommitted diff, flaking name-budget asserts (e.g. J) whenever the working tree is dirty.
 GREPO="$WORK/grepo"; git init -q "$GREPO" >/dev/null 2>&1 || mkdir -p "$GREPO"
+# The build before change subagent-summary-resumable-gone-reused ("the base build"), for the checks its spec states against
+# that build: the RU session totals, the SUB6 recompute process counts and the SUB8 boundary frames. It comes from git at the
+# pinned commit below, or from SL_BASE_DIR when that is set (a tree holding statusline-command.sh and lib/), and it is always
+# copied to $WORK/base, so every run of it goes through a path the T4 self-audit sees. Re-pin it only on purpose: those
+# checks exist to show that this change left the session line and the recompute's processes as they were.
+SUBBASE_REV=df20a38
+mkdir -p "$WORK/base"
+if [ -n "${SL_BASE_DIR:-}" ]; then cp -R "$SL_BASE_DIR/statusline-command.sh" "$SL_BASE_DIR/lib" "$WORK/base/" 2>/dev/null
+else git -C "$SL" archive "$SUBBASE_REV" statusline-command.sh lib 2>/dev/null | tar -x -C "$WORK/base" 2>/dev/null; fi
+SUBBASE_OK=no
+[ -f "$WORK/base/statusline-command.sh" ] && [ -f "$WORK/base/lib/collect.sh" ] && [ -f "$WORK/base/lib/render.sh" ] && SUBBASE_OK=yes
 
 # Pull EDGE_PAD / JGAP from the script so the asserts track the real config instead of hardcoding 3 / 2.
 EDGE_PAD=$(sed -n 's/^EDGE_PAD=\([0-9][0-9]*\).*/\1/p' "$SL/statusline-command.sh"); EDGE_PAD=${EDGE_PAD:-3}
@@ -1147,7 +1158,7 @@ case "$(printf '%s' "$t4line" | nocol)" in *%*) ;; *) echo "  ★ FAIL T4 sandbo
 printf '0 0 0 2 0 0 0\n' > "$WORK/t4e.sub"
 t4e=$(printf '%s' "$(rsj 20 "$RT" sSandbox)" | bash "$SL/scripts/sandbox-run.sh" --subagents "$(sidof sSandbox)=$WORK/t4e.sub" --columns 140 2>&1)
 t4e1=$(printf '%s\n' "$t4e" | sed -n 1p | nocol); t4e2=$(printf '%s\n' "$t4e" | sed -n 2p | nocol)
-[ "$(printf '%s\n' "$t4e" | grep -c '')" = 2 ] && [ "$t4e2" = "2 agents · 2 running" ] && case "$t4e1" in *%*) true ;; *) false ;; esac \
+[ "$(printf '%s\n' "$t4e" | grep -c '')" = 2 ] && [ "$t4e2" = "2 agents = 2 running" ] && case "$t4e1" in *%*) true ;; *) false ;; esac \
   || { echo "  ★ FAIL T4(e) sandbox-run.sh --subagents did not render the session line and below it the summary line: [$(printf '%s' "$t4e" | nocol)]"; t4bad=1; }
 t4e0=$(printf '%s' "$(rsj 20 "$RT" sSandbox)" | bash "$SL/scripts/sandbox-run.sh" --columns 140 2>&1)
 [ "$(printf '%s\n' "$t4e0" | grep -c '')" = 1 ] || { echo "  ★ FAIL T4(e) without --subagents the frame is not one line: [$(printf '%s' "$t4e0" | nocol)]"; t4bad=1; }
@@ -1347,16 +1358,18 @@ printf '06-07 19:38\n' > "$LMF"   # restore baseline
 echo "── W. TOKENS: cumulative in+out, subagent ⊂ only when >0, foreground reads cache (never blocks)"
 # Seed the token cache with the transcript's REAL size/mtime so the detached bg job hits its gate (sources unchanged →
 # no recompute) and the seeded token VALUES are preserved; this makes the assertions deterministic despite the bg job.
+# The seeds are twelve-field lines (no subagents, no counts, no Workflow snapshot directory → "0 0 0 0" after the
+# signature): an eight-field line no longer passes the gate, so its values would be recomputed under the frame.
 TKC="$FAKE_HOME/.claude/sl-tokens-cache"
 TSZ=$(stat -f '%z' "$TP" 2>/dev/null); TMT=$(stat -f '%m' "$TP" 2>/dev/null)
-printf 'T sl-selftest 562000 0 %s %s 0 0\n' "$TSZ" "$TMT" > "$TKC"      # W1: session-only → 562k, no ⊂
+printf 'T sl-selftest 562000 0 %s %s 0 0 0 0 0 0\n' "$TSZ" "$TMT" > "$TKC"      # W1: session-only → 562k, no ⊂
 w1=$(run 200 "$J" | nocol)
 case "$w1" in *"⊂"*) echo "  ★ FAIL W1 ⊂ shown with zero subagent: [$w1]"; fail=1 ;;
   *"562k"*) echo "  W1 session-only 562k, no ⊂ OK" ;; *) echo "  ★ FAIL W1 expected 562k: [$w1]"; fail=1 ;; esac
-printf 'T sl-selftest 562000 1100000 %s %s 0 0\n' "$TSZ" "$TMT" > "$TKC"  # W2: subagent>0 → 562k ⊂1.1M
+printf 'T sl-selftest 562000 1100000 %s %s 0 0 0 0 0 0\n' "$TSZ" "$TMT" > "$TKC"  # W2: subagent>0 → 562k ⊂1.1M
 w2=$(run 200 "$J" | nocol)
 case "$w2" in *"562k"*"⊂1.1M"*) echo "  W2 session 562k + subagent ⊂1.1M OK" ;; *) echo "  ★ FAIL W2 expected 562k ⊂1.1M: [$w2]"; fail=1 ;; esac
-printf 'T sl-selftest 950 0 %s %s 0 0\n' "$TSZ" "$TMT" > "$TKC"           # W3: fmt_tok sub-1000 raw
+printf 'T sl-selftest 950 0 %s %s 0 0 0 0 0 0\n' "$TSZ" "$TMT" > "$TKC"           # W3: fmt_tok sub-1000 raw
 w3=$(run 200 "$J" | nocol)
 case "$w3" in *"950"*) echo "  W3 sub-1000 raw count OK" ;; *) echo "  ★ FAIL W3 expected raw 950: [$w3]"; fail=1 ;; esac
 rm -f "$TKC"                                                              # W4: no cache → token segment omitted, frame still one line
@@ -1662,7 +1675,7 @@ xdedup=$(printf '%s\n' \
   | ( . "$SL/lib/collect.sh"; _sum_inout ))
 case "$xdedup" in 135) echo "  X dedup by message.id → 135 (not 165) OK" ;; *) echo "  ★ FAIL X expected 135 got [$xdedup]"; fail=1 ;; esac
 
-echo "── X2. tokens_update prunes T-lines whose main_mtime is older than RL_REG_TTL, exact-matches sid (no regex over-delete)"
+echo "── X2. tokens_update prunes eight- and twelve-field T-lines whose main_mtime is older than RL_REG_TTL, exact-matches sid, keeps other shapes"
 # HOME=FAKE_HOME so TOKENS_CACHE resolves into the sandbox, NOT the real ~/.claude cache. 'ancient' mtime=1 → pruned;
 # 'fresh' mtime=now → kept; 'xupd' has no seeded line → gate misses → the rewrite path (the code under test) runs.
 NOWX=$(date +%s)
@@ -1672,8 +1685,242 @@ xp=$(cat "$TKC" 2>/dev/null); xok=1
 case "$xp" in *"T ancient"*) echo "  ★ FAIL X2 stale 'ancient' line not pruned: [$xp]"; fail=1; xok=0 ;; esac
 case "$xp" in *"T fresh "*) ;; *) echo "  ★ FAIL X2 'fresh' line wrongly dropped: [$xp]"; fail=1; xok=0 ;; esac
 case "$xp" in *"T xupd "*) ;; *) echo "  ★ FAIL X2 own line not written: [$xp]"; fail=1; xok=0 ;; esac
-[ "$xok" = 1 ] && echo "  X2 prune stale + keep fresh + write own line OK"
+# The spec example, cutoff 1718395200 (= 1719000000 - 604800): this session's old line is replaced by one fresh twelve-field
+# line appended last, the stale twelve-field sess-old and the stale eight-field sess-legacy are pruned, the live peers of
+# both shapes stay, and lines of any other shape (a five-field and a ten-field T line, a non-T line) are kept verbatim even
+# though field 6 of the ten-field one is old.
+printf '%s\n' 'T sess-1 1 1 1 1 1 1 0 0 0 0' 'T sess-old 100 0 10 1718000000 0 0 0 0 0 0' 'T sess-live 200 0 10 1718900000 0 0 1 0 0 0' \
+  'T sess-legacy 300 0 10 1718000000 0 0' 'T sess-legacy-live 400 0 10 1718900000 0 0' 'T sess-odd 1 2 3' \
+  'T sess-ten 1 2 3 1 5 6 7 8' '# not a T line' > "$TKC"
+( export HOME="$FAKE_HOME"; . "$SL/lib/collect.sh"; tokens_update "$TP" sess-1 1719000000 )
+x2keep=$(grep -v '^T sess-1 ' "$TKC" 2>/dev/null)
+x2want=$(printf '%s\n' 'T sess-live 200 0 10 1718900000 0 0 1 0 0 0' 'T sess-legacy-live 400 0 10 1718900000 0 0' 'T sess-odd 1 2 3' \
+  'T sess-ten 1 2 3 1 5 6 7 8' '# not a T line')
+[ "$x2keep" = "$x2want" ] || { printf '  ★ FAIL X2 spec example: peers left after the rewrite:\n%s\n  want:\n%s\n' "$x2keep" "$x2want"; fail=1; xok=0; }
+x2own=$(grep '^T sess-1 ' "$TKC" 2>/dev/null)
+[ "$(printf '%s\n' "$x2own" | grep -c .)" = 1 ] && [ "$(printf '%s' "$x2own" | awk '{print NF}')" = 12 ] && [ "$(tail -n 1 "$TKC")" = "$x2own" ] \
+  || { echo "  ★ FAIL X2 spec example: this session's line is not one fresh twelve-field line appended last: [$x2own]"; fail=1; xok=0; }
+[ "$xok" = 1 ] && echo "  X2 prune stale + keep fresh + write own line; spec example: stale 8/12-field peers pruned, live kept, other shapes verbatim OK"
 rm -f "$TKC" "$TKC".* 2>/dev/null; rm -rf "$TKC".lock 2>/dev/null
+
+# ── Agent and reuse counts in the token cache (X3-X6, CNT, RU, RU2) ──────────────────────────────────────────────────────
+# Change subagent-summary-resumable-gone-reused: the detached recompute also counts the session's agents and SendMessage
+# reuses, and this session's cache line grows to twelve fields:
+#   T <sid> <session_tokens> <subagent_tokens> <main_size> <main_mtime> <sub_size> <sub_mtime> <agents_top> <agents_gone> <reused> <wf_mtime>
+# Every call below runs tokens_update synchronously in its own fake HOME ($TKH), so no detached job of another section can
+# touch these lines. A fixture session is $TKS/<name>.jsonl (the main transcript) plus $TKS/<name>/ (its session directory:
+# subagents/ and workflows/).
+TKH="$WORK/tkhome"; mkdir -p "$TKH/.claude"; TKF="$TKH/.claude/sl-tokens-cache"; TKS="$WORK/tksess"
+tku() {  # $1=main transcript $2=sid [$3=now] → one synchronous tokens_update in $TKH; its stderr in $WORK/tku.err
+  ( export HOME="$TKH"; . "$SL/lib/collect.sh"; tokens_update "$1" "$2" "${3:-$(date +%s)}" ) 2>"$WORK/tku.err"
+}
+tkline() { awk -v s="$1" '$1=="T" && $2==s' "$TKF" 2>/dev/null; }   # $1=sid → its cache line, "" when none
+tkf() {  # $1=sid $2=first field [$3=last field] → those fields of its line, space-joined
+  tkline "$1" | awk -v a="$2" -v b="${3:-$2}" '{o=$a; for (i=a+1; i<=b; i++) o=o" "$i; print o}'
+}
+tkreset() { rm -rf "$TKF" "$TKF".* "$TKS"; mkdir -p "$TKS"; }
+A1=a0000000000000001; A2=a0000000000000002; A3=a0000000000000003; W1=a00000000000000f1; W2=a00000000000000f2
+R1=wf_0000aaaa-001; R2=wf_0000bbbb-002
+tksess() {  # $1=name → $TKS/$1.jsonl holding one assistant message of 10 in + 5 out (session total 15)
+  printf '{"type":"assistant","message":{"id":"msg_main","usage":{"input_tokens":10,"output_tokens":5}}}\n' > "$TKS/$1.jsonl"
+}
+tkfile() {  # $1=path under $TKS → create it and its directories, holding one message of 1 in + 1 out (2 tokens)
+  mkdir -p "$(dirname "$TKS/$1")"
+  printf '{"type":"assistant","message":{"id":"msg_%s","usage":{"input_tokens":1,"output_tokens":1}}}\n' "$(printf '%s' "$1" | tr '/.' '__')" > "$TKS/$1"
+}
+tksend() {  # $1=tool_use id → an assistant line (20 in + 7 out) holding a SendMessage tool_use block with that id
+  printf '{"type":"assistant","message":{"id":"msg_%s","usage":{"input_tokens":20,"output_tokens":7},"content":[{"type":"tool_use","id":"%s","name":"SendMessage","input":{"to":"a0123456789abcdef","message":"go on"}}]}}\n' "$1" "$1"
+}
+tkresult() {  # $1=tool_use id $2=toolUseResult JSON → the user line that answers that call
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s","content":"done"}]},"toolUseResult":%s}\n' "$1" "$2"
+}
+TKRES='{"success":true,"message":"Resuming agent a012345","resumedAgentId":"a0123456789abcdef"}'
+tkfields() { awk '{print NF}'; }   # stdin=a line → its field count
+
+echo "── X3. TOKEN CACHE: tokens_update writes twelve canonical fields; read_tokens adopts only canonical counts, stderr empty"
+x3bad=0; tkreset
+tksess s3
+for x3p in "subagents/agent-$A1.jsonl" "subagents/agent-$A2.jsonl" "subagents/agent-$A3.jsonl" "subagents/workflows/$R1/agent-$W1.jsonl" \
+           "subagents/workflows/$R1/agent-$W2.jsonl" "workflows/$R1.json"; do tkfile "s3/$x3p"; done
+for x3i in 1 2 3; do tksend "toolu_x3$x3i"; tkresult "toolu_x3$x3i" "$TKRES"; done >> "$TKS/s3.jsonl"
+touch -t 202406141200.00 "$TKS/s3/workflows"   # a known snapshot-directory mtime
+tku "$TKS/s3.jsonl" sess-1
+x3sig=$(find "$TKS/s3/subagents" -type f -name 'agent-*.jsonl' -exec stat -f '%z %m' {} + | awk '{s+=$1; if ($2+0>m+0) m=$2} END{print s+0, m+0}')
+# session 15 + 3 x 27 = 96; subagents 5 transcripts x 2 = 10; agents_top 3, agents_gone 2, reused 3
+x3want="T sess-1 96 10 $(stat -f '%z %m' "$TKS/s3.jsonl") $x3sig 3 2 3 $(stat -f %m "$TKS/s3/workflows")"
+x3got=$(tkline sess-1)
+[ "$x3got" = "$x3want" ] || { echo "  ★ FAIL X3 written line [$x3got], want [$x3want]"; x3bad=1; }
+[ "$(printf '%s' "$x3got" | tkfields)" = 12 ] || { echo "  ★ FAIL X3 written line has $(printf '%s' "$x3got" | tkfields) fields, want 12"; x3bad=1; }
+for x3n in 3 4 5 6 7 8 9 10 11 12; do
+  x3v=$(tkf sess-1 "$x3n")
+  case "$x3v" in 0) ;; [1-9]*) case "$x3v" in *[!0-9]*) x3v=bad ;; esac ;; *) x3v=bad ;; esac
+  [ "$x3v" != bad ] || { echo "  ★ FAIL X3 field $x3n is not canonical decimal: [$(tkf sess-1 "$x3n")]"; x3bad=1; }
+done
+[ ! -s "$WORK/tku.err" ] || { echo "  ★ FAIL X3 tokens_update stderr: [$(head -c 200 "$WORK/tku.err")]"; x3bad=1; }
+# Reader: each count field is adopted only as 0, or 1-9 followed by at most nine digits; anything else, or an absent field,
+# reads as 0, with nothing on stderr. The token totals of a twelve-field line are still adopted.
+x3rd() {  # $1=the cache line → "<session_tokens> <subagent_tokens> | <agents_top> <agents_gone> <agents_reused>" after read_tokens
+  printf '%s\n' "$1" > "$TKF"
+  ( export HOME="$TKH"; . "$SL/lib/collect.sh"; session_id=sess-r; read_tokens
+    printf '%s %s | %s %s %s' "$session_tokens" "$subagent_tokens" "${agents_top-unset}" "${agents_gone-unset}" "${agents_reused-unset}" ) 2>"$WORK/x3rd.err"
+}
+for x3c in "3:3" "0:0" "08:0" "x:0" "12345678901:0" "1234567890:1234567890" "-1:0" "+1:0"; do
+  x3v=${x3c%%:*}; x3w=${x3c#*:}
+  x3g=$(x3rd "T sess-r 5 6 1 2 3 4 $x3v $x3v $x3v 9")
+  [ "$x3g" = "5 6 | $x3w $x3w $x3w" ] || { echo "  ★ FAIL X3 reader, every count [$x3v]: [$x3g], want [5 6 | $x3w $x3w $x3w]"; x3bad=1; }
+  [ ! -s "$WORK/x3rd.err" ] || { echo "  ★ FAIL X3 reader, every count [$x3v]: stderr [$(head -c 200 "$WORK/x3rd.err")]"; x3bad=1; }
+done
+x3g=$(x3rd "T sess-r 5 6 1 2 3 4"); [ "$x3g" = "5 6 | 0 0 0" ] && [ ! -s "$WORK/x3rd.err" ] \
+  || { echo "  ★ FAIL X3 reader, eight-field line: [$x3g], want [5 6 | 0 0 0] and empty stderr"; x3bad=1; }
+x3g=$(x3rd "T sess-r 5 6 1 2 3 4 7 08 2 9"); [ "$x3g" = "5 6 | 7 0 2" ] \
+  || { echo "  ★ FAIL X3 reader, counts judged one by one (7 08 2): [$x3g], want [5 6 | 7 0 2]"; x3bad=1; }
+x3g=$(x3rd "T other 5 6 1 2 3 4 7 7 7 9"); [ "$x3g" = " | 0 0 0" ] \
+  || { echo "  ★ FAIL X3 reader, another session's line: [$x3g], want [ | 0 0 0]"; x3bad=1; }
+[ "$x3bad" -eq 0 ] && echo "  X3 twelve canonical fields (96 10 sig 3 2 3 wf_mtime); reader adopts 3/0/1234567890, reads 08/x/11 digits/-1/+1/absent as 0, stderr empty OK" || fail=1
+
+echo "── X4. GATE: the signature includes the Workflow snapshot directory mtime; an eight-field line recomputes; the lock is released"
+x4bad=0; tkreset
+tksess s4
+tkfile "s4/subagents/agent-$A1.jsonl"; tkfile "s4/subagents/workflows/$R1/agent-$W1.jsonl"; tkfile "s4/subagents/workflows/$R1/agent-$W2.jsonl"
+mkdir -p "$TKS/s4/workflows"; touch -t 202406141200.00 "$TKS/s4/workflows"   # the run has not ended yet: no snapshot
+tku "$TKS/s4.jsonl" sess-4
+x4sent() {  # plant a sentinel session total in this session's line, leaving its signature alone
+  awk '$1=="T" && $2=="sess-4" {$3=777777} {print}' "$TKF" > "$TKF.t" && mv "$TKF.t" "$TKF"
+}
+# (a) unchanged signature: the sentinel survives (nothing was re-scanned) and the lock directory is gone afterwards
+x4sent; x4a=$(tkline sess-4)
+tku "$TKS/s4.jsonl" sess-4
+[ "$(tkline sess-4)" = "$x4a" ] || { echo "  ★ FAIL X4(a) unchanged signature re-scanned: [$(tkline sess-4)], want [$x4a]"; x4bad=1; }
+[ ! -e "$TKF.lock" ] || { echo "  ★ FAIL X4(a) lock left behind on the unchanged-sources exit"; x4bad=1; }
+# (b) the run ends: only <sd>/workflows changes (a new <runId>.json); no transcript moves. That must recompute.
+tkfile "s4/workflows/$R1.json"
+tku "$TKS/s4.jsonl" sess-4
+[ "$(tkf sess-4 3)" = 15 ] && [ "$(tkf sess-4 10)" = 2 ] && [ "$(tkf sess-4 12)" = "$(stat -f %m "$TKS/s4/workflows")" ] \
+  || { echo "  ★ FAIL X4(b) a new snapshot did not recompute: [$(tkline sess-4)], want session 15, agents_gone 2, wf_mtime $(stat -f %m "$TKS/s4/workflows")"; x4bad=1; }
+[ ! -e "$TKF.lock" ] || { echo "  ★ FAIL X4(b) lock left behind after the rewrite"; x4bad=1; }
+# (c) an eight-field line whose eight-field signature still matches the files is recomputed into twelve fields
+awk '$1=="T" && $2=="sess-4" {print $1,$2,777777,$4,$5,$6,$7,$8; next} {print}' "$TKF" > "$TKF.t" && mv "$TKF.t" "$TKF"
+tku "$TKS/s4.jsonl" sess-4
+[ "$(tkline sess-4 | tkfields)" = 12 ] && [ "$(tkf sess-4 3)" = 15 ] \
+  || { echo "  ★ FAIL X4(c) an eight-field line was kept instead of recomputed: [$(tkline sess-4)]"; x4bad=1; }
+[ ! -e "$TKF.lock" ] || { echo "  ★ FAIL X4(c) lock left behind"; x4bad=1; }
+[ "$x4bad" -eq 0 ] && echo "  X4 unchanged twelve-field signature kept (lock released); new snapshot alone recomputes gone + wf_mtime; eight-field line recomputed OK" || fail=1
+
+echo "── X5. DATA SOURCES: <transcript without extension>/workflows/ is the snapshot directory; missing directories count 0; one line"
+x5bad=0; tkreset
+# (a) a snapshot anywhere but <sd>/workflows/ is not seen: beside the session directory, and inside subagents/workflows/
+tksess s5a; tkfile "s5a/subagents/workflows/$R1/agent-$W1.jsonl"; tkfile "s5a/subagents/workflows/$R1/agent-$W2.jsonl"
+tkfile "workflows/$R1.json"; tkfile "s5a/subagents/workflows/$R1.json"
+tku "$TKS/s5a.jsonl" sess-5a
+[ "$(tkf sess-5a 9 12)" = "0 0 0 0" ] || { echo "  ★ FAIL X5(a) a misplaced snapshot was seen: [$(tkline sess-5a)], want agents 0 0, reused 0, wf_mtime 0"; x5bad=1; }
+tkfile "s5a/workflows/$R1.json"; tku "$TKS/s5a.jsonl" sess-5a     # control: the right place is seen
+[ "$(tkf sess-5a 10)" = 2 ] || { echo "  ★ FAIL X5(a) control: the snapshot at <sd>/workflows/ was not seen: [$(tkline sess-5a)]"; x5bad=1; }
+# (b) no subagents directory: agents_top 0 and agents_gone 0, even with a snapshot present
+tksess s5b; tkfile "s5b/workflows/$R1.json"; tku "$TKS/s5b.jsonl" sess-5b
+[ "$(tkf sess-5b 9 10)" = "0 0" ] && [ "$(tkf sess-5b 4)" = 0 ] || { echo "  ★ FAIL X5(b) no subagents directory: [$(tkline sess-5b)]"; x5bad=1; }
+# (c) no workflows directory: agents_gone 0 and wf_mtime 0; the top-level transcript still counts
+tksess s5c; tkfile "s5c/subagents/agent-$A1.jsonl"; tkfile "s5c/subagents/workflows/$R1/agent-$W1.jsonl"; tku "$TKS/s5c.jsonl" sess-5c
+[ "$(tkf sess-5c 9 10)" = "1 0" ] && [ "$(tkf sess-5c 12)" = 0 ] || { echo "  ★ FAIL X5(c) no workflows directory: [$(tkline sess-5c)]"; x5bad=1; }
+# (d) the counts land in the same line as the totals: two top-level, one ended run with two workers, three resumes → 2 2 3
+tksess s5d; tkfile "s5d/subagents/agent-$A1.jsonl"; tkfile "s5d/subagents/agent-$A2.jsonl"
+tkfile "s5d/subagents/workflows/$R1/agent-$W1.jsonl"; tkfile "s5d/subagents/workflows/$R1/agent-$W2.jsonl"; tkfile "s5d/workflows/$R1.json"
+for x5i in 1 2 3; do tksend "toolu_x5$x5i"; tkresult "toolu_x5$x5i" "$TKRES"; done >> "$TKS/s5d.jsonl"
+tku "$TKS/s5d.jsonl" sess-5d
+[ "$(tkf sess-5d 3 4)" = "96 8" ] && [ "$(tkf sess-5d 9 11)" = "2 2 3" ] \
+  || { echo "  ★ FAIL X5(d) [$(tkline sess-5d)], want totals 96 8 and counts 2 2 3 in the same line"; x5bad=1; }
+[ "$x5bad" -eq 0 ] && echo "  X5 snapshot seen only at <sd>/workflows/; no subagents → 0 0; no workflows → gone 0, wf_mtime 0; totals and 2 2 3 in one line OK" || fail=1
+
+echo "── X6. DEDUP + REUSE: ten content-block rows of msg_abc count once (150) and the resume inside them counts once"
+x6bad=0; tkreset
+{ x6i=1
+  while [ "$x6i" -le 10 ]; do
+    if [ "$x6i" = 4 ]; then x6b='{"type":"tool_use","id":"toolu_1","name":"SendMessage","input":{"to":"a0123456789abcdef"}}'
+    else x6b='{"type":"text","text":"block '"$x6i"'"}'; fi
+    printf '{"type":"assistant","message":{"id":"msg_abc","usage":{"input_tokens":100,"output_tokens":50},"content":[%s]}}\n' "$x6b"
+    x6i=$((x6i + 1))
+  done
+  tkresult toolu_1 '{"success":true,"message":"Resuming agent a012345","resumedAgentId":"a0123456789abcdef"}'
+} > "$TKS/x6.jsonl"
+tku "$TKS/x6.jsonl" sess-x6
+[ "$(tkf sess-x6 3)" = 150 ] || { echo "  ★ FAIL X6 session total [$(tkf sess-x6 3)], want 150 (not 1500)"; x6bad=1; }
+[ "$(tkf sess-x6 11)" = 1 ] || { echo "  ★ FAIL X6 reused [$(tkf sess-x6 11)], want 1"; x6bad=1; }
+[ "$x6bad" -eq 0 ] && echo "  X6 msg_abc x10 → session total 150, reused 1 OK" || fail=1
+
+echo "── CNT. AGENT COUNTS: agents_top = top-level agent-*.jsonl files; agents_gone = workers of ended runs with no top-level file"
+cntbad=0
+cntrow() {  # $1=label $2=agents_top $3=agents_gone [$4...=paths under the session directory; a trailing / makes a directory]
+  local l=$1 t=$2 g=$3 p; shift 3
+  tkreset; tksess cs
+  for p; do case "$p" in */) mkdir -p "$TKS/cs/$p" ;; *) tkfile "cs/$p" ;; esac; done
+  tku "$TKS/cs.jsonl" sess-cnt
+  [ "$(tkf sess-cnt 9 10)" = "$t $g" ] || { echo "  ★ FAIL CNT $l: agents_top agents_gone [$(tkf sess-cnt 9 10)], want [$t $g] (line [$(tkline sess-cnt)])"; cntbad=1; }
+}
+cntrow "two Agent-tool agents" 2 0 "subagents/agent-$A1.jsonl" "subagents/agent-$A2.jsonl"
+cntrow "the run has ended" 0 2 "subagents/workflows/$R1/agent-$W1.jsonl" "subagents/workflows/$R1/agent-$W2.jsonl" "workflows/$R1.json"
+cntrow "the run has not ended" 0 0 "subagents/workflows/$R1/agent-$W1.jsonl"
+cntrow "the worker was resumed once" 1 0 "subagents/workflows/$R1/agent-$W1.jsonl" "subagents/agent-$W1.jsonl" "workflows/$R1.json"
+cntrow "no agent transcript" 0 0 "subagents/agent-$A1.meta.json" "subagents/workflows/$R1/journal.jsonl" "workflows/$R1.json"
+cntrow "never dispatched" 0 0
+cntrow "a directory named like a transcript" 1 0 "subagents/agent-$A1.jsonl" "subagents/agent-$A2.jsonl/"
+cntrow "one run ended, another still running" 0 1 "subagents/workflows/$R1/agent-$W1.jsonl" "workflows/$R1.json" "subagents/workflows/$R2/agent-$W2.jsonl"
+[ "$cntbad" -eq 0 ] && echo "  CNT 8 file layouts → agents_top / agents_gone as the table says OK" || fail=1
+
+echo "── RU. REUSED: distinct tool_use_ids of successful SendMessage resumes or queued deliveries; the session total stays the base build's"
+rubad=0; tkreset
+rucase() {  # $1=label $2=expected reused → tokens_update on $RUF (written just before, never piped in: a pipeline subshell would lose rubad)
+  local f="$TKS/ru.jsonl" b
+  rm -f "$TKF"
+  tku "$f" sess-ru
+  [ "$(tkf sess-ru 11)" = "$2" ] || { echo "  ★ FAIL RU $1: reused [$(tkf sess-ru 11)], want [$2]"; rubad=1; }
+  if [ "$SUBBASE_OK" = yes ]; then
+    b=$( . "$WORK/base/lib/collect.sh"; _sum_inout < "$f" ); case "$b" in ''|*[!0-9]*) b=0 ;; esac
+    [ "$(tkf sess-ru 3)" = "$b" ] || { echo "  ★ FAIL RU $1: session total [$(tkf sess-ru 3)], want the base build's [$b]"; rubad=1; }
+  else echo "  ★ FAIL RU $1: the base build is unavailable, so the session total cannot be compared"; rubad=1; fi
+  [ ! -s "$WORK/tku.err" ] || { echo "  ★ FAIL RU $1: stderr [$(head -c 200 "$WORK/tku.err")]"; rubad=1; }
+}
+RUF="$TKS/ru.jsonl"
+{ tksess ru0; cat "$TKS/ru0.jsonl"; for i in 1 2 3; do tksend "toolu_r$i"; tkresult "toolu_r$i" "$TKRES"; done; } > "$RUF"; rucase "three resumes" 3
+{ tksend toolu_d; tkresult toolu_d "$TKRES"; tkresult toolu_d "$TKRES"; } > "$RUF"; rucase "result line written twice" 1
+{ tksend toolu_f; tkresult toolu_f '{"success":false,"message":"Resuming agent a012345","resumedAgentId":"a0123456789abcdef"}'; } > "$RUF"; rucase "success false" 0
+{ tksend toolu_o; tkresult toolu_o '{"success":true,"message":"Message sent to session 4f1c"}'; } > "$RUF"; rucase "message to another session" 0
+{ tksend toolu_q; tkresult toolu_q '{"success":true,"message":"Message queued for delivery to a0123456789abcdef at its next tool round."}'; } > "$RUF"
+rucase "queued delivery" 1
+{ printf '{"type":"assistant","message":{"id":"msg_ag","usage":{"input_tokens":3,"output_tokens":4},"content":[{"type":"tool_use","id":"toolu_a","name":"Agent","input":{}}]}}\n'
+  tkresult toolu_a '{"success":true,"resumedAgentId":"a0123456789abcdef","status":"completed"}'; } > "$RUF"; rucase "Agent result with resumedAgentId" 0
+{ printf '{"type":"assistant","message":{"id":"msg_ag2","usage":{"input_tokens":3,"output_tokens":4},"content":[{"type":"tool_use","id":"toolu_b","name":"Agent","input":{}}]}}\n'
+  printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_b","content":"it said \"resumedAgentId\":\"a0123456789abcdef\" and Message queued for delivery to a01 at its next tool round."}]},"toolUseResult":{"status":"completed","content":[{"type":"text","text":"\"success\":true,\"resumedAgentId\":\"a0123456789abcdef\""}]}}'
+} > "$RUF"; rucase "quoted strings in a tool result" 0
+{ printf '%s\n' '[1,2]' '42' '"text"' 'null'
+  printf '{"type":"assistant","message":{"id":"msg_nu","content":[{"type":"tool_use","id":"toolu_n","name":"SendMessage","input":{}}]}}\n'
+  tkresult toolu_n "$TKRES"; } > "$RUF"; rucase "non-object JSON lines before a resume" 1
+{ tkresult toolu_e "$TKRES"; tksend toolu_e; } > "$RUF"; rucase "result before its call" 0
+{ tksend toolu_s; tkresult toolu_s '{"success":"true","resumedAgentId":"a0123456789abcdef"}'; } > "$RUF"; rucase "success is the string true" 0
+{ tksend toolu_t; printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_x","content":"x"},{"type":"tool_result","tool_use_id":"toolu_t","content":"y"}]},"toolUseResult":{"success":true,"resumedAgentId":"a0123456789abcdef"}}'; } > "$RUF"
+rucase "the call answered only in a second tool_result block" 0
+[ "$rubad" -eq 0 ] && echo "  RU 11 transcripts: 3 / 1 / 0 / 0 / 1 / 0 / 0 / 1 / 0 / 0 / 0 reused as the rules say; session totals equal the base build's OK" || fail=1
+
+echo "── RU2. ORACLE: tokens_update agrees with tests/reuse-oracle.py on a text-free fixture reduced from a real transcript"
+# tests/fixtures/reuse-bc3d1f98.jsonl keeps, per line of a real main transcript, only the line type, each content block's
+# type / id / name / tool_use_id, and the scalar fields of toolUseResult, with every string replaced by "x" except a message
+# that starts with "Resuming agent " or "Message queued for delivery to ". tests/reuse-oracle.py applies the spec's four
+# conditions in Python, sharing nothing with lib/collect.sh. The fixture holds no repeated result line, so a second run
+# appends one, which a count without the tool_use_id deduplication would add.
+ru2bad=0; tkreset
+RU2FX="$SL/tests/fixtures/reuse-bc3d1f98.jsonl"
+ru2txt=$(jq -c '[paths | select(.[-1] == "text" or .[-1] == "input")] | length' "$RU2FX" 2>&1 | sort -u | tr '\n' ' ')
+ru2cs=$(jq -c '[.. | objects | select(has("content") and (.content | type) == "string")] | length' "$RU2FX" 2>&1 | sort -u | tr '\n' ' ')
+[ "$ru2txt" = "0 " ] && [ "$ru2cs" = "0 " ] || { echo "  ★ FAIL RU2 the fixture carries text, input or a content string: [$ru2txt] [$ru2cs]"; ru2bad=1; }
+ru2o=$(python3 "$SL/tests/reuse-oracle.py" "$RU2FX")
+tku "$RU2FX" sess-oracle
+[ "$ru2o" = 29 ] || { echo "  ★ FAIL RU2 the oracle counts [$ru2o] on the fixture, want the 29 counted when it was reduced"; ru2bad=1; }
+[ "$(tkf sess-oracle 11)" = "$ru2o" ] || { echo "  ★ FAIL RU2 tokens_update reused [$(tkf sess-oracle 11)], the oracle [$ru2o]"; ru2bad=1; }
+{ cat "$RU2FX"; jq -c 'select(.type == "user" and (.toolUseResult.resumedAgentId? | type) == "string")' "$RU2FX" | head -n 1; } > "$TKS/ru2dup.jsonl"
+ru2od=$(python3 "$SL/tests/reuse-oracle.py" "$TKS/ru2dup.jsonl")
+tku "$TKS/ru2dup.jsonl" sess-oracle2
+[ "$ru2od" = "$ru2o" ] && [ "$(tkf sess-oracle2 11)" = "$ru2od" ] \
+  || { echo "  ★ FAIL RU2 with one result line repeated: tokens_update [$(tkf sess-oracle2 11)], the oracle [$ru2od], want both [$ru2o]"; ru2bad=1; }
+[ "$ru2bad" -eq 0 ] && echo "  RU2 fixture text-free; oracle 29 = tokens_update 29, also with a repeated result line OK" || fail=1
+tkreset
 
 echo "── Y. BURN: rate-limit burn-projection alarm — two-point slope from persisted P samples, ↘<ttl>, yellow>30m/red≤30m, sensitivity, gates, retention"
 SLC="$FAKE_HOME/.claude/sl-ratelimit-cache"
@@ -3077,15 +3324,19 @@ sa9t0=$(date +%s); sa9run "$_h" "$SA9REF" >/dev/null; sa9t1=$(date +%s)
 [ -f "$sa9d/11111111-1111-4111-8111-111111111111" ] || { echo "  ★ FAIL a steady-state write swept another session's two-day-old entry"; sa9bad=1; }
 [ "$sa9bad" -eq 0 ] && echo "  content + 600/700, unwritable dir, canonical order, 6 refused ids, 5 refused paths, counting, mtime sweep OK" || fail=1
 
-# ── SUBAGENT SUMMARY LINE (SUB1-SUB6) ───────────────────────────────────────────────────────────────────────
-# While this session's ~/.claude/sl-subagents/<session_id> holds fresh, well-formed counts with a non-zero total,
-# statusline-command.sh prints one summary line ("7 agents · 1 failed · …") below the session line; otherwise it prints
-# exactly today's single line. The state file is written by subagent-status-line.sh (SA9). Every frame below carries
-# HOME="$FAKE_HOME" (or its own fake HOME), and the frames carry no clock-dependent segment unless a case says so, so
-# two frames of the same input can be compared byte for byte.
+# ── SUBAGENT SUMMARY LINE (SUB1-SUB8) ───────────────────────────────────────────────────────────────────────
+# While the summary-line total is greater than zero, statusline-command.sh prints one summary line below the session line:
+# "<total> agents = <state entries> │ reused <N>". The panel classes (failed killed paused running idle pending) come from
+# this session's ~/.claude/sl-subagents/<session_id> (written by subagent-status-line.sh, SA9) while it is fresh and
+# well-formed; agents_top, agents_gone and reused come from this session's token cache line (written by tokens_update,
+# X3-RU2). resumable = max(DONE, agents_top - active), gone = agents_gone, total = active + resumable + gone; a zero total
+# leaves exactly today's single line. Every frame below carries HOME="$FAKE_HOME" (or its own fake HOME). The frames carry
+# no transcript, so no detached recompute rewrites a seeded cache line, and no clock-dependent segment unless a case says
+# so, so two frames of the same input can be compared byte for byte.
 SUBSID=$SA9SID
 SUBDIR="$FAKE_HOME/.claude/sl-subagents"
-SUBFULL='7 agents · 1 failed · 1 paused · 3 running · 1 idle · 1 pending'
+SUBFULL='7 agents = 1 failed · 1 paused · 3 running · 1 idle · 1 pending'
+SACY=$( . "$SL/lib/render.sh"; _theme=""; STYLE="$SASTYLE"; load_palette; printf '%s' "$CY" )
 subjson() {  # $1=session id → a session-line frame without rate limits, transcript or cost (no clock-dependent text)
   jq -cn --arg cwd "$GREPO" --arg s "$1" '{workspace:{current_dir:$cwd, project_dir:$cwd},
     model:{display_name:"Opus 4.8 (1M context)"}, context_window:{used_percentage:6.2},
@@ -3101,6 +3352,10 @@ subraw() {  # $1=exact entry content, printf %b escapes honoured → this sessio
   printf '%b' "$1" > "$SUBDIR/$SUBSID"
 }
 subclear() { rm -rf "$SUBDIR"; }
+subcounts() {  # $1=agents_top $2=agents_gone $3=reused [$4=session id] → this session's twelve-field token cache line, no tokens
+  printf 'T %s 0 0 0 0 0 0 %s %s %s 0\n' "${4:-$SUBSID}" "$1" "$2" "$3" > "$TKC"
+}
+subnocounts() { rm -f "$TKC"; }
 subsync() { local s; s=$(date +%s); while [ "$(date +%s)" = "$s" ]; do sleep 0.02; done; }   # start of a fresh second
 subframe() {  # $1=COLUMNS [$2=payload, default $SUBJ] → stdout in $WORK/sub.out, stderr in $WORK/sub.err
   printf '%s' "${2:-$SUBJ}" | env COLUMNS="$1" HOME="$FAKE_HOME" bash "$SL/statusline-command.sh" >"$WORK/sub.out" 2>"$WORK/sub.err"
@@ -3118,57 +3373,71 @@ else: summ = sess = "<%d lines>" % len(lines)
 sys.stdout.write(summ if want == "summary" else sess)' "$1" "${2:-$WORK/sub.out}" "$SUBPOS"
 }
 subnl() { grep -c '' "${1:-$WORK/sub.out}"; }   # number of output lines
-subsepok() {  # stdin=raw summary line → "OK" when every " · " joiner is drawn in the structural grey role
-  python3 -c '
-import sys, re
-s = sys.stdin.read(); sp = sys.argv[1]
-n = re.sub(r"\x1b\[[0-9;]*m", "", s).count(" · "); m = len(re.findall(re.escape(sp) + " · ", s))
-print("OK" if n > 0 and n == m else "%d joiners, %d of them in SP" % (n, m))' "$SASP"
+subglyphs() {  # stdin=raw summary line → "= a/b · c/d │ e/f": per separator glyph, how many are drawn in SP of all
+  python3 -c "$SAPY"'
+import sys
+text, roles = savis(sys.stdin.read()); want = sys.argv[1]; out = []
+for g in "=·│":
+    hits = [roles[j] for j in range(len(text)) if text[j] == g]
+    out.append("%s %d/%d" % (g, sum(1 for r in hits if r == want), len(hits)))
+print(" ".join(out))' "$SASP"
+}
+subends() {  # stdin=raw summary line → rc 0 when it starts and ends with ESC [ 0 m
+  local s; s=$(cat); case "$s" in $'\033[0m'*$'\033[0m') return 0 ;; esac; return 1
 }
 
-echo "── SUB1. SUMMARY LINE: below the unchanged session line, N agents + lower-case words in the settled order, colour roles, resets"
+echo "── SUB1. SUMMARY LINE: below the unchanged session line, '<total> agents = …' in the settled order, '│ reused N', colour roles, resets"
 sub1bad=0
-subclear; subframe 140; cp "$WORK/sub.out" "$WORK/sub1.base"
-subseed "1 0 1 3 1 1 0" 0; subframe 140
+subclear; subnocounts; subframe 140; cp "$WORK/sub.out" "$WORK/sub1.base"
+sub1case() {  # $1=label $2=expected visible summary line → the frame just rendered: two lines, the session line first and
+  #           byte-identical to the frame without state and without counts, the summary second, resets at both ends
+  local s; s=$(subpick summary)
+  [ "$(subnl)" = 2 ] || { echo "  ★ FAIL SUB1 $1: $(subnl) line(s), want 2: [$(nocol < "$WORK/sub.out")]"; sub1bad=1; }
+  [ "$(printf '%s' "$s" | nocol)" = "$2" ] || { echo "  ★ FAIL SUB1 $1: [$(printf '%s' "$s" | nocol)], want [$2]"; sub1bad=1; }
+  head -n 1 "$WORK/sub.out" | cmp -s - "$WORK/sub1.base" \
+    || { echo "  ★ FAIL SUB1 $1: the first line is not the session line of the frame without state and counts: [$(head -n 1 "$WORK/sub.out" | nocol)]"; sub1bad=1; }
+  [ -n "$s" ] && [ "$(sed -n 2p "$WORK/sub.out")" = "$s" ] || { echo "  ★ FAIL SUB1 $1: the summary line is not the second line"; sub1bad=1; }
+  printf '%s' "$s" | subends || { echo "  ★ FAIL SUB1 $1: the summary line does not start and end with ESC [ 0 m: $(printf '%q' "$s")"; sub1bad=1; }
+  [ ! -s "$WORK/sub.err" ] || { echo "  ★ FAIL SUB1 $1: stderr [$(head -c 200 "$WORK/sub.err")]"; sub1bad=1; }
+}
+# the user's two examples: agents running, and every agent finished
+subseed "0 0 0 1 0 0 0" 0; subcounts 3 2 3; subframe 140; sub1case "agents running" "5 agents = 1 running · 2 resumable · 2 gone │ reused 3"
+subclear; subcounts 3 2 3; subframe 140; sub1case "every agent finished" "5 agents = 3 resumable · 2 gone │ reused 3"
+# the settled order, panel classes only
+subnocounts; subseed "1 0 1 3 1 1 0" 0; subframe 140; sub1case "full distribution" "$SUBFULL"
 sub1s=$(subpick summary)
-[ "$(subnl)" = 2 ] || { echo "  ★ FAIL SUB1 FAIL 1 PAUS 1 RUN 3 IDLE 1 PEND 1 gave $(subnl) line(s), want 2: [$(nocol < "$WORK/sub.out")]"; sub1bad=1; }
-[ "$(printf '%s' "$sub1s" | nocol)" = "$SUBFULL" ] || { echo "  ★ FAIL SUB1 full distribution: [$(printf '%s' "$sub1s" | nocol)], want [$SUBFULL]"; sub1bad=1; }
-# line order: the FIRST line is the session line, byte for byte the only line of the same frame without state, and the
-# summary line is the SECOND line, so it is drawn directly below the session line
-head -n 1 "$WORK/sub.out" | cmp -s - "$WORK/sub1.base" \
-  || { echo "  ★ FAIL SUB1 the first line is not the session line of the frame without state: [$(head -n 1 "$WORK/sub.out" | nocol)]"; sub1bad=1; }
-[ -n "$sub1s" ] && [ "$(sed -n 2p "$WORK/sub.out")" = "$sub1s" ] \
-  || { echo "  ★ FAIL SUB1 the summary line is not the second line: [$(nocol < "$WORK/sub.out")]"; sub1bad=1; }
-# it starts with a reset (no colour state of the session line above carries into it) and ends with one
-case "$sub1s" in $'\033[0m'*$'\033[0m') ;; *) echo "  ★ FAIL SUB1 the summary line does not start and end with ESC [ 0 m: $(printf '%q' "$sub1s")"; sub1bad=1 ;; esac
 for sub1c in "7 agents:$SAWH" "1 failed:$SARD" "1 paused:$SAOG" "3 running:$SAGR" "1 idle:$SADM" "1 pending:$SADM"; do
   sub1r=$(printf '%s' "$sub1s" | sacolall "${sub1c%%:*}" "${sub1c#*:}")
   [ "$sub1r" = OK ] || { echo "  ★ FAIL SUB1 colour of [${sub1c%%:*}]: $sub1r"; sub1bad=1; }
 done
-sub1r=$(printf '%s' "$sub1s" | subsepok); [ "$sub1r" = OK ] || { echo "  ★ FAIL SUB1 joiner role: $sub1r"; sub1bad=1; }
+sub1r=$(printf '%s' "$sub1s" | subglyphs); [ "$sub1r" = "= 1/1 · 4/4 │ 0/0" ] || { echo "  ★ FAIL SUB1 separator roles: [$sub1r], want [= 1/1 · 4/4 │ 0/0]"; sub1bad=1; }
 # the shipped order: SUB_LINE_POS=below
 [ "$SUBPOS" = below ] || { echo "  ★ FAIL SUB1 shipped SUB_LINE_POS is [$SUBPOS], want below"; sub1bad=1; }
-subseed "0 0 0 3 0 0 0" 0; subframe 140
-[ "$(subpick summary | nocol)" = "3 agents · 3 running" ] || { echo "  ★ FAIL SUB1 only non-zero classes: [$(subpick summary | nocol)], want [3 agents · 3 running]"; sub1bad=1; }
-subseed "0 0 0 1 0 0 0" 0; subframe 140
-[ "$(subpick summary | nocol)" = "1 agent · 1 running" ] || { echo "  ★ FAIL SUB1 a single agent: [$(subpick summary | nocol)], want [1 agent · 1 running]"; sub1bad=1; }
-# every class at once: the settled order, each word lower case, each entry (count included) in its marker's colour
-subseed "1 1 1 1 1 1 1" 0; subframe 140
+# only non-zero states appear, and a zero reused count adds no reuse part
+subseed "0 0 0 3 0 0 0" 0; subcounts 3 0 0; subframe 140; sub1case "only non-zero states, reused 0" "3 agents = 3 running"
+subnocounts; subseed "0 0 0 1 0 0 0" 0; subframe 140; sub1case "a single agent" "1 agent = 1 running"
+# a completed task is resumable, never done
+subseed "0 0 0 2 0 0 1" 0; subcounts 3 0 0; subframe 140; sub1case "a completed task" "3 agents = 2 running · 1 resumable"
+case "$(subpick summary | nocol)" in *done*) echo "  ★ FAIL SUB1 the word done appears: [$(subpick summary | nocol)]"; sub1bad=1 ;; esac
+# every state at once at 140 columns: each entry (count included) in its role, the total and the reuse part in WH, and the
+# =, every · and the │ in SP
+subseed "1 1 1 1 1 1 1" 0; subcounts 7 1 1; subframe 140
+sub1case "every state" "8 agents = 1 failed · 1 killed · 1 paused · 1 running · 1 idle · 1 pending · 1 resumable · 1 gone │ reused 1"
 sub1s=$(subpick summary)
-sub1w='7 agents · 1 failed · 1 killed · 1 paused · 1 running · 1 idle · 1 pending · 1 done'
-[ "$(printf '%s' "$sub1s" | nocol)" = "$sub1w" ] || { echo "  ★ FAIL SUB1 all classes: [$(printf '%s' "$sub1s" | nocol)], want [$sub1w]"; sub1bad=1; }
-for sub1c in "7 agents:$SAWH" "1 failed:$SARD" "1 killed:$SARD" "1 paused:$SAOG" "1 running:$SAGR" "1 idle:$SADM" "1 pending:$SADM" "1 done:$SAGR"; do
+for sub1c in "8 agents:$SAWH" "1 failed:$SARD" "1 killed:$SARD" "1 paused:$SAOG" "1 running:$SAGR" "1 idle:$SADM" "1 pending:$SADM" \
+             "1 resumable:$SACY" "1 gone:$SADM" "reused 1:$SAWH"; do
   sub1r=$(printf '%s' "$sub1s" | sacolall "${sub1c%%:*}" "${sub1c#*:}")
   [ "$sub1r" = OK ] || { echo "  ★ FAIL SUB1 colour of [${sub1c%%:*}]: $sub1r"; sub1bad=1; }
 done
-sub1r=$(printf '%s' "$sub1s" | subsepok); [ "$sub1r" = OK ] || { echo "  ★ FAIL SUB1 joiner role (all classes): $sub1r"; sub1bad=1; }
-[ ! -s "$WORK/sub.err" ] || { echo "  ★ FAIL SUB1 stderr: [$(head -c 200 "$WORK/sub.err")]"; sub1bad=1; }
-[ "$sub1bad" -eq 0 ] && echo "  SUB1 session line first and unchanged, summary second, settled order and words, singular, eight colour roles + SP joiners, leading and trailing reset, shipped below OK" || fail=1
+sub1r=$(printf '%s' "$sub1s" | subglyphs); [ "$sub1r" = "= 1/1 · 7/7 │ 1/1" ] || { echo "  ★ FAIL SUB1 separator roles (every state): [$sub1r], want [= 1/1 · 7/7 │ 1/1]"; sub1bad=1; }
+subclear; subnocounts
+[ "$sub1bad" -eq 0 ] && echo "  SUB1 the two user examples, settled order, non-zero only, singular, done shown as resumable, ten colour roles + SP glyphs, session line first and unchanged, resets OK" || fail=1
 
-echo "── SUB2. SUMMARY LINE ABSENT: no file, total zero, stale, future, malformed, leading zeros, hostile bytes, links, wrong shapes"
-# Every case must leave the output byte-identical to the same frame rendered with no state file: one line, empty stderr.
+echo "── SUB2. SUMMARY LINE ABSENT: zero total (unusable state, zero counts, reuse alone); an unusable state never changes a counted line"
+# With no counted agent, every case must leave the output byte-identical to the same frame rendered with no state file and
+# no cache line: one line, empty stderr.
 sub2bad=0
-subclear; subframe 140; cp "$WORK/sub.out" "$WORK/sub2.base"
+subclear; subnocounts; subframe 140; cp "$WORK/sub.out" "$WORK/sub2.base"
 [ "$(subnl "$WORK/sub2.base")" = 1 ] && [ ! -s "$WORK/sub.err" ] || { echo "  ★ FAIL SUB2 baseline frame is not one clean line"; sub2bad=1; }
 sub2chk() {  # $1=case label [$2=baseline output file] → assert on the frame just rendered
   cmp -s "$WORK/sub.out" "${2:-$WORK/sub2.base}" \
@@ -3197,51 +3466,98 @@ rm -f "$SUBDIR"; mkdir -p -m 700 "$SUBDIR/$SUBSID"; subframe 140; sub2chk "direc
 subclear; subseed "0 0 0 3 0 0 0" 0 11111111-1111-4111-8111-111111111111; subframe 140; sub2chk "another session's file"
 subclear; subframe 140 "$(subjson sl-sepdemo)"; cp "$WORK/sub.out" "$WORK/sub2.base2"
 subseed "0 0 0 3 0 0 0" 0 sl-sepdemo; subframe 140 "$(subjson sl-sepdemo)"; sub2chk "non-UUID session id" "$WORK/sub2.base2"
-subclear
-[ "$sub2bad" -eq 0 ] && echo "  SUB2 18 unusable states: output byte-identical to no state file, one line, empty stderr OK" || fail=1
+# zero counts in the cache line, and a reuse count alone, add nothing either
+subclear; subseed "0 0 0 0 0 0 0" 0; subcounts 0 0 0; subframe 140; sub2chk "total zero, counts 0 0 0"
+subclear; subcounts 0 0 2; subframe 140; sub2chk "a reuse count alone (agents_top 0, agents_gone 0, reused 2)"
+subnocounts
+# the fresh-sandbox example: no sl-subagents directory and no token cache at all (SUB8 holds it against the base build)
+SUB2FH="$WORK/sub2fresh"; mkdir -p "$SUB2FH/.claude"
+printf '%s' "$(subjson 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d)" | env COLUMNS=140 HOME="$SUB2FH" bash "$SL/statusline-command.sh" >"$WORK/sub.out" 2>"$WORK/sub.err"
+[ "$(subnl)" = 1 ] && [ ! -s "$WORK/sub.err" ] && [ "$(tail -c 1 "$WORK/sub.out" | od -An -tx1 | tr -d ' ')" = 0a ] \
+  || { echo "  ★ FAIL SUB2 fresh sandbox: not one newline-terminated line with empty stderr: [$(nocol < "$WORK/sub.out")]"; sub2bad=1; }
+# With a counted agent, an unusable state file counts as no state at all: the frame equals the same frame without the file,
+# and that frame carries the summary line built from the counts alone. Only digits the command formats reach the terminal.
+subclear; subcounts 2 0 0; subframe 140; cp "$WORK/sub.out" "$WORK/sub2.cnt"
+[ "$(subnl "$WORK/sub2.cnt")" = 2 ] && [ "$(subpick summary "$WORK/sub2.cnt" | nocol)" = "2 agents = 2 resumable" ] \
+  || { echo "  ★ FAIL SUB2 no state, agents_top 2: [$(nocol < "$WORK/sub2.cnt")], want the session line and [2 agents = 2 resumable]"; sub2bad=1; }
+sub2cnt() {  # $1=case label → the frame just rendered equals the counted frame without a state file, two lines, empty stderr
+  cmp -s "$WORK/sub.out" "$WORK/sub2.cnt" \
+    || { echo "  ★ FAIL SUB2 $1: output differs from the same frame without the state file: [$(head -c 300 "$WORK/sub.out" | nocol)]"; sub2bad=1; }
+  [ "$(subnl)" = 2 ] && [ "$(subpick summary | nocol)" = "2 agents = 2 resumable" ] \
+    || { echo "  ★ FAIL SUB2 $1: [$(nocol < "$WORK/sub.out")], want the session line and [2 agents = 2 resumable]"; sub2bad=1; }
+  [ ! -s "$WORK/sub.err" ] || { echo "  ★ FAIL SUB2 $1: stderr [$(head -c 200 "$WORK/sub.err")]"; sub2bad=1; }
+}
+subseed "0 0 0 1 0 0 0" -21; subframe 140; sub2cnt "stale state RUN 1, agents_top 2"
+subraw "V1 $(date +%s) 0 0 0 \033[31m3 0 0 0\n"; subframe 140; sub2cnt "escape sequence, agents_top 2"
+subraw "V1 $(date +%s) 0 0 0 \302\2333 0 0 0\n"; subframe 140; sub2cnt "C1 byte, agents_top 2"
+subraw "V1 $(date +%s) 0 0 0 $(head -c 4096 /dev/zero | tr '\0' '1') 0 0 0\n"; subframe 140; sub2cnt "4 KB line, agents_top 2"
+subraw "V1 $(date +%s) 0 0 0 08 0 0 0\n"; subframe 140; sub2cnt "leading zero 08, agents_top 2"
+# hostile counts in the cache line read as 0: no shell arithmetic error, nothing on stderr, the panel class alone
+subclear; subseed "0 0 0 1 0 0 0" 0; printf 'T %s 0 0 0 0 0 0 08 x 12345678901 0\n' "$SUBSID" > "$TKC"; subframe 140
+[ "$(subnl)" = 2 ] && [ "$(subpick summary | nocol)" = "1 agent = 1 running" ] && [ ! -s "$WORK/sub.err" ] \
+  || { echo "  ★ FAIL SUB2 cache counts 08 x 12345678901: [$(nocol < "$WORK/sub.out")] stderr [$(head -c 200 "$WORK/sub.err")], want [1 agent = 1 running] and empty stderr"; sub2bad=1; }
+subclear; subnocounts
+[ "$sub2bad" -eq 0 ] && echo "  SUB2 18 unusable states + zero counts + reuse alone + fresh sandbox: one line, identical; with agents_top 2 five unusable states change nothing; hostile counts read as 0 OK" || fail=1
 
-echo "── SUB3. SUMMARY LINE NARROWING: full form, N agents + failed/killed/paused, N agents alone, nothing, by drawable width"
+echo "── SUB3. SUMMARY LINE NARROWING: full, without gone and reuse, total + failed/killed/paused, total alone, nothing; '=' only when all add up"
 sub3bad=0
-for sub3c in "63:$SUBFULL" "62:7 agents · 1 failed · 1 paused" "30:7 agents · 1 failed · 1 paused" "29:7 agents" "8:7 agents" "7:"; do
-  sub3d=${sub3c%%:*}; sub3w=${sub3c#*:}
-  subseed "1 0 1 3 1 1 0" 0; subframe $(( sub3d + EDGE_PAD ))
-  sub3g=$(subpick summary | nocol)
-  [ "$sub3g" = "$sub3w" ] || { echo "  ★ FAIL SUB3 drawable width $sub3d: [$sub3g], want [$sub3w]"; sub3bad=1; }
-done
-subseed "1 0 1 3 1 1 0" 0; subframe 0
-[ "$(subpick summary | nocol)" = "$SUBFULL" ] || { echo "  ★ FAIL SUB3 unavailable width: [$(subpick summary | nocol)], want the full form unbounded"; sub3bad=1; }
-# no failed, killed or paused entry: the middle tier has nothing to add, so a width too narrow for the full form gives the
+sub3t() {  # $1=table $2=state counts $3="agents_top agents_gone reused" or none, then "<drawable width>:<expected>" pairs
+  local t=$1 st=$2 c=$3 p d w g; shift 3
+  for p; do
+    d=${p%%:*}; w=${p#*:}
+    subclear; subnocounts; subseed "$st" 0
+    [ "$c" = none ] || subcounts $c
+    subframe $(( d + EDGE_PAD ))
+    g=$(subpick summary | nocol)
+    [ "$g" = "$w" ] || { echo "  ★ FAIL SUB3 $t, drawable width $d: [$g], want [$w]"; sub3bad=1; }
+  done
+}
+sub3t "five tiers" "0 0 1 1 0 0 0" "4 2 3" \
+  "65:6 agents = 1 paused · 1 running · 2 resumable · 2 gone │ reused 3" "64:6 agents · 1 paused · 1 running · 2 resumable" \
+  "45:6 agents · 1 paused · 1 running · 2 resumable" "44:6 agents · 1 paused" "19:6 agents · 1 paused" "18:6 agents" "8:6 agents" "7:"
+# the · after the total of a narrowed form is drawn in SP like every joiner
+subclear; subseed "0 0 1 1 0 0 0" 0; subcounts 4 2 3; subframe $(( 64 + EDGE_PAD ))
+sub3r=$(subpick summary | subglyphs); [ "$sub3r" = "= 0/0 · 3/3 │ 0/0" ] || { echo "  ★ FAIL SUB3 separator roles of the second form: [$sub3r], want [= 0/0 · 3/3 │ 0/0]"; sub3bad=1; }
+sub3t "second form without a gone entry" "0 0 0 1 0 0 0" "3 0 3" \
+  "45:3 agents = 1 running · 2 resumable │ reused 3" "44:3 agents = 1 running · 2 resumable" "34:3 agents = 1 running · 2 resumable" \
+  "33:3 agents" "8:3 agents" "7:"
+sub3t "panel classes only" "1 0 1 3 1 1 0" none \
+  "63:$SUBFULL" "62:7 agents · 1 failed · 1 paused" "30:7 agents · 1 failed · 1 paused" "29:7 agents" "8:7 agents" "7:"
+subclear; subseed "0 0 1 1 0 0 0" 0; subcounts 4 2 3; subframe 0
+[ "$(subpick summary | nocol)" = "6 agents = 1 paused · 1 running · 2 resumable · 2 gone │ reused 3" ] \
+  || { echo "  ★ FAIL SUB3 unavailable width: [$(subpick summary | nocol)], want the full form unbounded"; sub3bad=1; }
+# no failed, killed or paused entry: the third form has nothing to add, so a width too narrow for the first two gives the
 # total alone
-subseed "0 0 0 3 1 0 0" 0; subframe $(( 10 + EDGE_PAD ))
-[ "$(subpick summary | nocol)" = "4 agents" ] || { echo "  ★ FAIL SUB3 RUN 3 + IDLE 1 at drawable width 10: [$(subpick summary | nocol)], want [4 agents]"; sub3bad=1; }
-subclear
-[ "$sub3bad" -eq 0 ] && echo "  SUB3 widths 63/62/30/29/8/7 + unavailable → full / failed-paused / total / none / full; RUN+IDLE at 10 → total OK" || fail=1
+sub3t "no critical class" "0 0 0 3 1 0 0" none "10:4 agents"
+subclear; subnocounts
+[ "$sub3bad" -eq 0 ] && echo "  SUB3 five tiers at 65/64/45/44/19/18/8/7, second form keeps '=' without gone (45/44/34/33/8/7), panel only (63/62/30/29/8/7), unavailable → full, RUN+IDLE at 10 → total OK" || fail=1
 
 echo "── SUB4. SUMMARY LINE vs THE 14-STEP ORDER: the first line is the unchanged session line at every width, the summary fits"
 # A fixture that walks the sacrifice order: git, effort, a long session name, the 7d window (1D6H30m out, so its countdown
-# reads 1D6H for half an hour either way and two frames a second apart cannot differ).
+# reads 1D6H for half an hour either way and two frames a second apart cannot differ). State and counts give
+# "11 agents = 1 failed · 1 paused · 3 running · 1 idle · 1 pending · 2 resumable · 2 gone │ reused 3", so every form shows up.
 sub4bad=0
 SUB4J=$(jq -cn --arg cwd "$GREPO" --arg s "$SUBSID" '{workspace:{current_dir:$cwd, project_dir:$cwd},
   model:{display_name:"Opus 4.8 (1M context)"}, context_window:{used_percentage:3}, effort:{level:"high"},
   rate_limits:{seven_day:{used_percentage:86, resets_at:(now+109800|floor)}}, session_id:$s,
   session_name:"a long session name so the right half degrades across the whole sweep"}')
-for sub4c in 200 160 140 130 120 110 100 90 80 70 60 53 50 40 30 27 24 20 17 11 10 9 8 5 4 3 2; do
-  subclear; subframe "$sub4c" "$SUB4J"; cp "$WORK/sub.out" "$WORK/sub4.a"
-  subseed "1 0 1 3 1 1 0" 0; subframe "$sub4c" "$SUB4J"
-  [ "$(subnl "$WORK/sub4.a")" = 1 ] || { echo "  ★ FAIL SUB4 C=$sub4c no-state frame has $(subnl "$WORK/sub4.a") lines"; sub4bad=1; }
-  head -n 1 "$WORK/sub.out" | cmp -s - "$WORK/sub4.a" || { echo "  ★ FAIL SUB4 C=$sub4c the first line differs from the frame without state"; sub4bad=1; }
+for sub4c in 200 160 140 130 120 110 100 90 80 70 60 53 50 40 30 27 24 20 17 13 12 11 10 9 8 5 4 3 2; do
+  subclear; subnocounts; subframe "$sub4c" "$SUB4J"; cp "$WORK/sub.out" "$WORK/sub4.a"
+  subseed "1 0 1 3 1 1 0" 0; subcounts 9 2 3; subframe "$sub4c" "$SUB4J"
+  [ "$(subnl "$WORK/sub4.a")" = 1 ] || { echo "  ★ FAIL SUB4 C=$sub4c the frame without state and counts has $(subnl "$WORK/sub4.a") lines"; sub4bad=1; }
+  head -n 1 "$WORK/sub.out" | cmp -s - "$WORK/sub4.a" || { echo "  ★ FAIL SUB4 C=$sub4c the first line differs from the frame without state and counts"; sub4bad=1; }
   sub4s=$(sed -n 2p "$WORK/sub.out")
-  if [ $(( sub4c - EDGE_PAD )) -ge 8 ]; then
-    [ "$(subnl)" = 2 ] && [ -n "$sub4s" ] || { echo "  ★ FAIL SUB4 C=$sub4c no second line although '7 agents' fits"; sub4bad=1; }
+  if [ $(( sub4c - EDGE_PAD )) -ge 9 ]; then
+    [ "$(subnl)" = 2 ] && [ -n "$sub4s" ] || { echo "  ★ FAIL SUB4 C=$sub4c no second line although '11 agents' fits"; sub4bad=1; }
     [ "$(printf '%s' "$sub4s" | vw)" -le $(( sub4c - EDGE_PAD )) ] || { echo "  ★ FAIL SUB4 C=$sub4c summary line wider than $(( sub4c - EDGE_PAD )): [$(printf '%s' "$sub4s" | nocol)]"; sub4bad=1; }
   else
-    [ "$(subnl)" = 1 ] || { echo "  ★ FAIL SUB4 C=$sub4c summary line printed although '7 agents' cannot fit: [$(printf '%s' "$sub4s" | nocol)]"; sub4bad=1; }
+    [ "$(subnl)" = 1 ] || { echo "  ★ FAIL SUB4 C=$sub4c summary line printed although '11 agents' cannot fit: [$(printf '%s' "$sub4s" | nocol)]"; sub4bad=1; }
   fi
 done
-subclear
+subclear; subnocounts
 [ "$sub4bad" -eq 0 ] && echo "  SUB4 200..2 cols: first line = the session line unchanged by the summary line, summary second and within the drawable width OK" || fail=1
 
-echo "── SUB5. END TO END: subagent-status-line.sh writes the counts, the next session-line frame shows them below; stale after 20 s"
+echo "── SUB5. FRESHNESS: the subagent command writes the state, the next frame shows it; after it goes stale the counted agents stay"
 sub5bad=0
 SUB5SID=$(printf '%s' "$SAREAL1" | jq -r .session_id)
 SUB5J=$(subjson "$SUB5SID")
@@ -3252,26 +3568,48 @@ sub5shift() {  # $1=seconds → move the entry's written epoch that far into the
   case "$ep" in ''|*[!0-9]*) return 0 ;; esac
   printf '%s %s %s\n' "$v" "$(( ep - $1 ))" "$rest" > "$SUBDIR/$SUB5SID"
 }
-sub5chk() {  # $1=what → the frame just rendered is two lines, the second one the summary line "1 agent · 1 running"
-  [ "$(subnl)" = 2 ] && [ "$(sed -n 2p "$WORK/sub.out" | nocol)" = "1 agent · 1 running" ] \
-    || { echo "  ★ FAIL SUB5 $1: [$(nocol < "$WORK/sub.out")], want the session line and below it [1 agent · 1 running]"; sub5bad=1; }
+sub5chk() {  # $1=what $2=expected summary line → the frame just rendered is two lines, the second one $2
+  [ "$(subnl)" = 2 ] && [ "$(sed -n 2p "$WORK/sub.out" | nocol)" = "$2" ] \
+    || { echo "  ★ FAIL SUB5 $1: [$(nocol < "$WORK/sub.out")], want the session line and below it [$2]"; sub5bad=1; }
 }
-subclear; sarun "$SAREAL1" >/dev/null
-subframe 140 "$SUB5J"; sub5chk "captured payload → state file → summary line"
-sub5shift 19; subframe 140 "$SUB5J"; sub5chk "a write 19 s old"
-sarun "$SAREAL1" >/dev/null; sub5shift 30; subframe 140 "$SUB5J"
-[ "$(subnl)" = 1 ] && [ -z "$(subpick summary)" ] || { echo "  ★ FAIL SUB5 a write 30 s old still shows: [$(nocol < "$WORK/sub.out")]"; sub5bad=1; }
-subclear
-[ "$sub5bad" -eq 0 ] && echo "  SUB5 captured payload → state file → summary line below the session line, kept at 19 s, gone at 30 s OK" || fail=1
+subclear; subnocounts; sarun "$SAREAL1" >/dev/null
+subframe 140 "$SUB5J"; sub5chk "captured payload → state file → summary line" "1 agent = 1 running"
+sub5shift 19; subframe 140 "$SUB5J"; sub5chk "a write 19 s old" "1 agent = 1 running"
+# a write 30 s old no longer counts; the finished agent's transcript does, so the line stays
+sarun "$SAREAL1" >/dev/null; sub5shift 30; subcounts 1 0 0 "$SUB5SID"; subframe 140 "$SUB5J"
+sub5chk "a write 30 s old, agents_top 1" "1 agent = 1 resumable"
+# the same stale write with no agent counted: no summary line
+subnocounts; subframe 140 "$SUB5J"
+[ "$(subnl)" = 1 ] && [ -z "$(subpick summary)" ] || { echo "  ★ FAIL SUB5 a write 30 s old with no counted agent still shows: [$(nocol < "$WORK/sub.out")]"; sub5bad=1; }
+# the counts are one recompute behind: a second top-level transcript appears after the cache line was written
+SUB5T="$WORK/sub5t"; mkdir -p "$SUB5T/subagents"
+printf '{"type":"user","message":{"role":"user","content":"hi"}}\n' > "$SUB5T.jsonl"
+printf '{"type":"assistant","message":{"id":"m1"}}\n' > "$SUB5T/subagents/agent-$A1.jsonl"
+printf '{"type":"assistant","message":{"id":"m2"}}\n' > "$SUB5T/subagents/agent-$A2.jsonl"
+SUB5JT=$(printf '%s' "$SUB5J" | jq -c --arg t "$SUB5T.jsonl" '.transcript_path=$t')
+subclear; subcounts 1 0 0 "$SUB5SID"
+mkdir "$TKC.lock"   # a fresh lock: the frame's detached recompute starts and backs off, so this frame reads the old line
+subframe 140 "$SUB5JT"; wtoksettle
+sub5chk "cache line agents_top 1, two transcripts on disk" "1 agent = 1 resumable"
+rmdir "$TKC.lock"
+( export HOME="$FAKE_HOME"; . "$SL/lib/collect.sh"; tokens_update "$SUB5T.jsonl" "$SUB5SID" "$(date +%s)" )
+subframe 140 "$SUB5JT"; wtoksettle
+sub5chk "the next frame, after the recompute has run" "2 agents = 2 resumable"
+# the frame itself starts that recompute: with the old line back and no lock, its detached job rewrites the line
+subcounts 1 0 0 "$SUB5SID"; subframe 140 "$SUB5JT"; wtoksettle
+[ "$(awk -v s="$SUB5SID" '$1=="T" && $2==s {print $9}' "$TKC" 2>/dev/null)" = 2 ] \
+  || { echo "  ★ FAIL SUB5 a frame did not start the recompute: [$(awk -v s="$SUB5SID" '$1=="T" && $2==s' "$TKC" 2>/dev/null)]"; sub5bad=1; }
+subclear; subnocounts; rm -rf "$TKC.lock"
+[ "$sub5bad" -eq 0 ] && echo "  SUB5 payload → state → line, kept at 19 s; at 30 s the counted agent stays (resumable), none counted → gone; counts one recompute behind, started by the frame OK" || fail=1
 
-echo "── SUB6. SUMMARY LINE COST: no added process on the session line, exactly one (mv) on the subagent command"
+echo "── SUB6. SUMMARY LINE COST: no added process on the session line or in the recompute, exactly one (mv) on the subagent command"
 # (a) PATH shims log every external command a run starts. Each run has its own fake HOME so the detached jobs of other
 #     sections cannot leave records behind, and every run waits for its own detached jobs before the next one starts.
 sub6bad=0
 SUB6H="$WORK/sub6home"; mkdir -p "$SUB6H/.claude"
 SUB6SHIM="$WORK/sub6shim"; mkdir -p "$SUB6SHIM"
 for sub6c in awk basename cat chmod cksum cut date dirname find git grep head jq ln md5 mkdir mv od openssl perl pgrep ps \
-             python3 rm sed shasum sleep sort stat stty tail touch tr uniq wc; do
+             python3 rm rmdir sed shasum sleep sort stat stty tail touch tr uniq wc; do
   sub6p=$(command -v "$sub6c" 2>/dev/null); case "$sub6p" in /*) ;; *) continue ;; esac
   printf '#!/bin/bash\nprintf "%%s\\n" %s >> "$SUB6LOG"\nexec %s "$@"\n' "$sub6c" "$sub6p" > "$SUB6SHIM/$sub6c"; chmod +x "$SUB6SHIM/$sub6c"
 done
@@ -3298,10 +3636,11 @@ sub6frame "$WORK/sub6.warm"
 sub6frame "$WORK/sub6.a"
 mkdir -p -m 700 "$SUB6H/.claude/sl-subagents"
 printf 'V1 %s 1 0 1 3 1 1 0\n' "$(date +%s)" > "$SUB6H/.claude/sl-subagents/$SUBSID"
+printf 'T %s 0 0 0 0 0 0 9 2 3 0\n' "$SUBSID" > "$SUB6H/.claude/sl-tokens-cache"
 sub6frame "$WORK/sub6.b"
 [ -s "$WORK/sub6.a" ] || { echo "  ★ FAIL SUB6 the shims logged nothing, so the trace is not running"; sub6bad=1; }
 sub6r=$(sub6diff "$WORK/sub6.a" "$WORK/sub6.b")
-[ "$sub6r" = same ] || { echo "  ★ FAIL SUB6 a fresh state file changes the session line's external commands: $sub6r"; sub6bad=1; }
+[ "$sub6r" = same ] || { echo "  ★ FAIL SUB6 a fresh state file plus agent counts 9 2 3 change the session line's external commands: $sub6r"; sub6bad=1; }
 SUB6SA=$(printf '%s' "$SAREAL1" | jq -c '.session_id="'"$SUBSID"'"')
 rm -f "$SUB6H/.claude/sl-subagents/$SUBSID"   # the entry frame b was seeded with; the subagent command must write its own
 sub6sa "$WORK/sub6.sa0" "$SUB6SA"        # first write of the run: creates the entry
@@ -3310,20 +3649,52 @@ sub6sa "$WORK/sub6.sau" "$SUB6SA"        # steady state: the entry is present
 sub6sa "$WORK/sub6.san" "$(printf '%s' "$SAREAL1" | jq -c '.session_id="sl-sepdemo"')"   # no write at all
 sub6r=$(sub6diff "$WORK/sub6.san" "$WORK/sub6.sau")
 [ "$sub6r" = "mv +1" ] || { echo "  ★ FAIL SUB6 subagent command with its entry present vs no write: [$sub6r], want [mv +1]"; sub6bad=1; }
-# (b) Median timings, measured and printed, not asserted: a fraction of a millisecond of budget is far inside the jitter of
-#     a ~30 ms frame on a shared machine. The spec bounds (session line +0.3 ms, subagent command +5 ms against the build
-#     before this capability) are checked against the base build outside the suite; this line makes a regression visible.
+# (c) The detached recompute starts the same external commands as the base build's, on the recompute call and on the
+#     gate-hit call that follows it, on a session with two top-level transcripts, one ended Workflow run with two worker
+#     transcripts and its snapshot, and one successful SendMessage resume in the main transcript. So the counts add no
+#     process, and the main transcript is read by no more jq invocations than before.
+tkreset; tksess sub6
+tkfile "sub6/subagents/agent-$A1.jsonl"; tkfile "sub6/subagents/agent-$A2.jsonl"
+tkfile "sub6/subagents/workflows/$R1/agent-$W1.jsonl"; tkfile "sub6/subagents/workflows/$R1/agent-$W2.jsonl"; tkfile "sub6/workflows/$R1.json"
+{ tksend toolu_c1; tkresult toolu_c1 "$TKRES"; } >> "$TKS/sub6.jsonl"
+sub6tu() {  # $1=collect.sh to source $2=fake HOME $3=log file → one tokens_update on the fixture, every external command logged
+  local n; n=$(date +%s); : > "$3"; mkdir -p "$2/.claude"
+  ( export HOME="$2" SUB6LOG="$3"; PATH="$SUB6SHIM:$PATH"; . "$1"; tokens_update "$TKS/sub6.jsonl" sess-sub6 "$n" ) >/dev/null 2>&1
+}
+if [ "$SUBBASE_OK" = yes ]; then
+  rm -rf "$WORK/sub6tb" "$WORK/sub6tn"
+  sub6tu "$WORK/base/lib/collect.sh" "$WORK/sub6tb" "$WORK/sub6.tb1"; sub6tu "$WORK/base/lib/collect.sh" "$WORK/sub6tb" "$WORK/sub6.tb2"
+  sub6tu "$SL/lib/collect.sh" "$WORK/sub6tn" "$WORK/sub6.tn1"; sub6tu "$SL/lib/collect.sh" "$WORK/sub6tn" "$WORK/sub6.tn2"
+  grep -qx jq "$WORK/sub6.tn1" && ! grep -qx jq "$WORK/sub6.tn2" \
+    || { echo "  ★ FAIL SUB6(c) the two recompute calls are not a recompute then a gate hit: [$(tr '\n' ' ' < "$WORK/sub6.tn1")] / [$(tr '\n' ' ' < "$WORK/sub6.tn2")]"; sub6bad=1; }
+  sub6r=$(sub6diff "$WORK/sub6.tb1" "$WORK/sub6.tn1")
+  [ "$sub6r" = same ] || { echo "  ★ FAIL SUB6(c) the recompute starts other external commands than the base build's: $sub6r"; sub6bad=1; }
+  sub6r=$(sub6diff "$WORK/sub6.tb2" "$WORK/sub6.tn2")
+  [ "$sub6r" = same ] || { echo "  ★ FAIL SUB6(c) the gate-hit call starts other external commands than the base build's: $sub6r"; sub6bad=1; }
+  [ "$(awk '$2=="sess-sub6" {print $9, $10, $11}' "$WORK/sub6tn/.claude/sl-tokens-cache" 2>/dev/null)" = "2 2 1" ] \
+    || { echo "  ★ FAIL SUB6(c) the traced recompute did not count 2 2 1: [$(cat "$WORK/sub6tn/.claude/sl-tokens-cache" 2>/dev/null)]"; sub6bad=1; }
+else
+  echo "  ★ FAIL SUB6(c) the base build is unavailable, so the recompute's processes cannot be compared"; sub6bad=1
+fi
+# (b) Timings, measured and printed, not asserted: a fraction of a millisecond of budget is far inside the jitter of a
+#     ~30 ms frame on a shared machine. The whole-process medians make a regression visible; the in-process figure is the
+#     summary line's own share (read_tokens + read_sub_state + build_sub_line, 400 calls per sample, median of 5 samples)
+#     with a fresh state file and counts 9 2 3 against neither, which the spec bounds at 0.3 ms.
 python3 - "$SL" "$SUB6H" "$SUBSID" "$SUBJ" "$SUB6SA" "$(printf '%s' "$SAREAL1" | jq -c '.session_id="sl-sepdemo"')" <<'PYTIME'
 import sys, os, subprocess, time, statistics
 sl, home, sid, frame, sa_uuid, sa_none = sys.argv[1:7]
 env = dict(os.environ, HOME=home, COLUMNS="140")
 entry = os.path.join(home, ".claude", "sl-subagents", sid)
+cache = os.path.join(home, ".claude", "sl-tokens-cache")
 def med(script, payload, seed):
     ts = []
     for _ in range(11):
         if seed is True:
             with open(entry, "w") as f: f.write("V1 %d 1 0 1 3 1 1 0\n" % int(time.time()))
-        elif seed is False and os.path.exists(entry): os.remove(entry)
+            with open(cache, "w") as f: f.write("T %s 0 0 0 0 0 0 9 2 3 0\n" % sid)
+        elif seed is False:
+            for p in (entry, cache):
+                if os.path.exists(p): os.remove(p)
         t = time.perf_counter()
         subprocess.run(["bash", script], input=payload.encode(), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         ts.append((time.perf_counter() - t) * 1000)
@@ -3332,11 +3703,80 @@ s0 = med(os.path.join(sl, "statusline-command.sh"), frame, False)
 s1 = med(os.path.join(sl, "statusline-command.sh"), frame, True)
 a0 = med(os.path.join(sl, "subagent-status-line.sh"), sa_none, None)
 a1 = med(os.path.join(sl, "subagent-status-line.sh"), sa_uuid, None)
-print("  NOTE SUB6(b) medians of 11 (measured, not asserted): session line %.1f ms without state, %.1f ms with (%+.1f); "
+print("  NOTE SUB6(b) medians of 11 (measured, not asserted): session line %.1f ms without state or counts, %.1f ms with (%+.1f); "
       "subagent command %.1f ms without a write, %.1f ms with (%+.1f)" % (s0, s1, s1 - s0, a0, a1, a1 - a0))
 PYTIME
-sub6settle
-[ "$sub6bad" -eq 0 ] && echo "  SUB6 session line starts the same commands with a fresh state file; subagent command starts exactly one more (mv) OK" || fail=1
+sub6ip() {  # $1=with|without → seconds for 400 calls of the summary line's per-frame work, one sample
+  ( export HOME="$SUB6H"; . "$SL/lib/collect.sh"; . "$SL/lib/render.sh"
+    RIGHT_ALIGN=true; EDGE_PAD=4; term_cols=140; _theme=""; STYLE="$SASTYLE"; load_palette; session_id=$SUBSID; now=$(date +%s)
+    mkdir -p -m 700 "$SUB6H/.claude/sl-subagents"
+    if [ "$1" = with ]; then
+      printf 'V1 %s 1 0 1 3 1 1 0\n' "$now" > "$SUB6H/.claude/sl-subagents/$SUBSID"
+      printf 'T %s 0 0 0 0 0 0 9 2 3 0\n' "$SUBSID" > "$SUB6H/.claude/sl-tokens-cache"
+    else rm -f "$SUB6H/.claude/sl-subagents/$SUBSID" "$SUB6H/.claude/sl-tokens-cache"; fi
+    TIMEFORMAT=%R; i=0
+    { time while [ "$i" -lt 400 ]; do read_tokens; read_sub_state; build_sub_line; i=$((i + 1)); done; } 2>&1 )
+}
+sub6w=""; sub6o=""
+for _ in 1 2 3 4 5; do sub6w="$sub6w $(sub6ip with)"; sub6o="$sub6o $(sub6ip without)"; done
+python3 -c '
+import sys, statistics
+w = statistics.median(float(x) for x in sys.argv[1].split()); o = statistics.median(float(x) for x in sys.argv[2].split())
+print("  NOTE SUB6(d) in-process, median of 5 x 400 calls (measured, not asserted): %.3f ms per frame with a fresh state file and counts 9 2 3, %.3f ms with neither, %+.3f ms (bound 0.3)" % (w / 0.4, o / 0.4, (w - o) / 0.4))' "$sub6w" "$sub6o"
+rm -f "$SUB6H/.claude/sl-subagents/$SUBSID" "$SUB6H/.claude/sl-tokens-cache"
+sub6settle; tkreset
+[ "$sub6bad" -eq 0 ] && echo "  SUB6 session line starts the same commands with state + counts; recompute and gate hit start the base build's commands; subagent command starts exactly one more (mv) OK" || fail=1
+
+echo "── SUB7. DERIVATION: resumable = max(DONE, agents_top - active), gone = agents_gone, total = active + resumable + gone"
+sub7bad=0
+sub7() {  # $1=label $2=state: seven counts, "stale:<seven counts>" or absent $3="agents_top agents_gone" or none $4=expected line ("" = none)
+  local g
+  subclear; subnocounts
+  case "$2" in absent) ;; stale:*) subseed "${2#stale:}" -21 ;; *) subseed "$2" 0 ;; esac
+  [ "$3" = none ] || subcounts ${3% *} ${3#* } 0
+  subframe 140; g=$(subpick summary | nocol)
+  [ "$g" = "$4" ] || { echo "  ★ FAIL SUB7 $1: [$g], want [${4:-no summary line}]"; sub7bad=1; }
+  [ -n "$4" ] || [ "$(subnl)" = 1 ] || { echo "  ★ FAIL SUB7 $1: $(subnl) lines, want 1"; sub7bad=1; }
+}
+sub7 "RUN 1 fresh, 3 2" "0 0 0 1 0 0 0" "3 2" "5 agents = 1 running · 2 resumable · 2 gone"
+sub7 "absent, 3 2" absent "3 2" "5 agents = 3 resumable · 2 gone"
+sub7 "stale, 3 2" "stale:0 0 0 1 0 0 0" "3 2" "5 agents = 3 resumable · 2 gone"
+sub7 "RUN 1 fresh, its transcript not yet counted" "0 0 0 1 0 0 0" "0 0" "1 agent = 1 running"
+sub7 "RUN 2 and DONE 1 fresh, no cache line yet" "0 0 0 2 0 0 1" none "3 agents = 2 running · 1 resumable"
+sub7 "FAIL 1 and RUN 1 fresh, 2 0" "1 0 0 1 0 0 0" "2 0" "2 agents = 1 failed · 1 running"
+sub7 "RUN 1 and DONE 2 fresh, 2 0 (DONE above agents_top - active)" "0 0 0 1 0 0 2" "2 0" "3 agents = 1 running · 2 resumable"
+sub7 "absent, 0 0" absent "0 0" ""
+subclear; subnocounts
+[ "$sub7bad" -eq 0 ] && echo "  SUB7 derivation table: 5 / 5 / 5 / 1 / 3 / 2 / 3 agents and none, as the spec rows say OK" || fail=1
+
+echo "── SUB8. BOUNDARY vs THE BASE BUILD: no usable state and no counted agent → byte-identical; counted agents → same first line + summary"
+# The README's sample frame at 140 columns, each build in its own sandbox HOME with no sl-subagents directory.
+sub8bad=0
+SUB8RD=$(jq -cn --arg cwd "$GREPO" '{workspace:{current_dir:$cwd}, model:{display_name:"Opus 4.8 (1M context)"}, context_window:{used_percentage:42}}')
+SUB8SID=0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+SUB8RS=$(printf '%s' "$SUB8RD" | jq -c --arg s "$SUB8SID" '.session_id=$s')
+sub8pair() {  # $1=payload $2=token cache line ("" = no cache file) → $WORK/sub8.base and $WORK/sub8.this
+  local h
+  for h in base this; do rm -rf "$WORK/sub8h.$h"; mkdir -p "$WORK/sub8h.$h/.claude"; [ -z "$2" ] || printf '%s\n' "$2" > "$WORK/sub8h.$h/.claude/sl-tokens-cache"; done
+  printf '%s' "$1" | env COLUMNS=140 HOME="$WORK/sub8h.base" bash "$WORK/base/statusline-command.sh" >"$WORK/sub8.base" 2>/dev/null
+  printf '%s' "$1" | env COLUMNS=140 HOME="$WORK/sub8h.this" bash "$SL/statusline-command.sh" >"$WORK/sub8.this" 2>"$WORK/sub8.err"
+}
+sub8same() {  # $1=label → both builds printed the same single line, byte for byte
+  cmp -s "$WORK/sub8.base" "$WORK/sub8.this" && [ "$(subnl "$WORK/sub8.this")" = 1 ] && [ ! -s "$WORK/sub8.err" ] \
+    || { echo "  ★ FAIL SUB8 $1: base [$(nocol < "$WORK/sub8.base")] this [$(nocol < "$WORK/sub8.this")], want one identical line"; sub8bad=1; }
+}
+if [ "$SUBBASE_OK" = yes ]; then
+  sub8pair "$SUB8RD" ""; sub8same "sample frame, no session id, no token cache"
+  sub8pair "$SUB8RS" ""; sub8same "sample frame with session id $SUB8SID, no token cache (the fresh sandbox)"
+  sub8pair "$SUB8RS" "T $SUB8SID 0 0 0 0 0 0 0 0 2 0"; sub8same "agents_top 0, agents_gone 0, reused 2"
+  sub8pair "$SUB8RS" "T $SUB8SID 0 0 0 0 0 0 2 0 0 0"
+  [ "$(subnl "$WORK/sub8.base")" = 1 ] && [ "$(subnl "$WORK/sub8.this")" = 2 ] && head -n 1 "$WORK/sub8.this" | cmp -s - "$WORK/sub8.base" \
+    && [ "$(sed -n 2p "$WORK/sub8.this" | nocol)" = "2 agents = 2 resumable" ] && [ ! -s "$WORK/sub8.err" ] \
+    || { echo "  ★ FAIL SUB8 agents_top 2: base [$(nocol < "$WORK/sub8.base")] this [$(nocol < "$WORK/sub8.this")], want the base line and below it [2 agents = 2 resumable]"; sub8bad=1; }
+else
+  echo "  ★ FAIL SUB8 the base build is unavailable (git archive $SUBBASE_REV failed and SL_BASE_DIR is unset)"; sub8bad=1
+fi
+[ "$sub8bad" -eq 0 ] && echo "  SUB8 sample frame: no cache, fresh sandbox, reused 2 alone → identical to the base build; agents_top 2 → base line + [2 agents = 2 resumable] OK" || fail=1
 
 # PEER (change statusline-session-peer-id) The six-hex reference Claude Code's own agent listing shows in brackets after a session.
 # It is derived from the per-session registry record ~/.claude/sessions/<claude pid>.json — a file written by ANOTHER program, so it
