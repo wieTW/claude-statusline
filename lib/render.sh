@@ -829,35 +829,82 @@ render_line() {
     fi
 }
 
-# Subagent summary line (subagent-summary-line): "<total> agents" ("1 agent" for one), then "<count> <word>" for every non-zero
-# class in the settled order failed killed paused running idle pending done, each entry (count included) in its status
-# marker's colour (the same roles subagent-status-line.sh gives the row markers), joined by " · " in the separator grey. The
-# entry point prints it on the line BELOW the session line, and Claude Code carries a line's SGR state into the next line,
-# so it starts with a reset (no colour of the session line can bleed into it, and the session line's own bytes stay
-# untouched) and ends with one. It is a separate physical row with its own width budget, the session line's drawable width:
-# it never takes a column from the session line and is not one of the 14 sacrifice steps. Tiers, first that fits: the full
-# form; the total plus the non-zero failed / killed / paused; the total alone; nothing. Width unavailable → the full form,
-# unbounded, the same fallback the session line takes. Only digits read_sub_state accepted reach this text.
-build_sub_line() {   # reads sub_* (read_sub_state) + term_cols EDGE_PAD RIGHT_ALIGN + palette → _subline ("" = print nothing)
+# Subagent summary line (subagent-summary-line), scheme B: "<total> agents" ("1 agent" for one), " = ", the state entries
+# joined by " · ", then " │ reused <N>" when N > 0, e.g. "5 agents = 1 running · 2 resumable · 2 gone │ reused 3".
+#   panel classes  failed killed paused running idle pending: this session's subagent state file (read_sub_state; all 0 when
+#                  it is unusable). DONE is not an entry of its own: a completed task has a top-level transcript, so it is
+#                  resumable, and printing both would count it twice.
+#   active         FAIL + KILL + PAUS + RUN + IDLE + PEND
+#   resumable      max(DONE, agents_top - active): agents_top comes from the token cache (read_tokens), one recompute behind;
+#                  the DONE floor keeps a completed task on the line while the cache has no counts yet (first frame)
+#   gone           agents_gone (token cache): finished Workflow workers that cannot be resumed
+#   total          active + resumable + gone, so the printed entries add up to it; reused is an event count, not part of it
+# Nothing at all is printed when the total is 0 (a reuse count alone included), so a session that never dispatched an agent
+# keeps exactly its single line, and a session that did keeps this line after every agent has finished. Entries appear only
+# when non-zero, in the order failed killed paused running idle pending resumable gone, each (count included) in its role:
+# the row marker colours (RD RD OG GR DM DM), CY for resumable, DM for gone; the total and "reused N" in WH; " = ", " · " and
+# " │ " in SP. The entry point prints the line BELOW the session line, and Claude Code carries a line's SGR state into the
+# next line, so it starts with a reset (no colour of the session line can bleed into it, and the session line's own bytes
+# stay untouched) and ends with one. It is a separate physical row with its own width budget, the session line's drawable
+# width: it never takes a column from the session line and is not one of the 14 sacrifice steps. Forms, first that fits:
+# full; full without gone and without the reuse part; the total plus the non-zero failed / killed / paused; the total alone;
+# nothing. The separator after the total is " = " only when the form prints every non-zero state entry; a form that leaves
+# one out says " · " instead, so the line never states an equation that does not hold. Width unavailable → the full form,
+# unbounded, the same fallback the session line takes. Only digits read_sub_state and read_tokens accepted reach this text.
+build_sub_line() {   # reads sub_* (read_sub_state) + agents_top agents_gone agents_reused (read_tokens) + term_cols EDGE_PAD
+                     # RIGHT_ALIGN + palette → _subline ("" = print nothing)
     _subline=""
-    [ -n "$sub_fail" ] || return 0
-    local s="${SP} · ${RS}" n head ph crit="" pc="" rest="" pr="" avail
-    n=$(( sub_fail + sub_kill + sub_paus + sub_run + sub_idle + sub_pend + sub_done ))
-    if [ "$n" -eq 1 ]; then ph="1 agent"; else ph="$n agents"; fi
+    # The common frame has no usable state and no counted agent, so its total is 0: leave before any arithmetic. This relies
+    # on read_sub_state leaving sub_* EMPTY (not "0") for an unusable or all-zero state file; empty fields count as 0 below.
+    # Zero tests below are case patterns, not [ ]: this function runs on every frame and has a 0.3 ms budget on bash 3.2.
+    case "$sub_fail:${agents_top:-0}:${agents_gone:-0}" in :0:0) return 0 ;; esac
+    local f=${sub_fail:-0} k=${sub_kill:-0} p=${sub_paus:-0} r=${sub_run:-0} i=${sub_idle:-0} n=${sub_pend:-0} d=${sub_done:-0}
+    local act res gone=${agents_gone:-0} reu=${agents_reused:-0} tot
+    act=$(( f + k + p + r + i + n ))
+    res=$(( ${agents_top:-0} - act )); (( res >= d )) || res=$d
+    tot=$(( act + res + gone ))
+    (( tot > 0 )) || return 0
+    local s="${SP} · ${RS}" eq="${SP} = ${RS}" ph head crit="" pc="" mid="" pm="" gn="" pg="" ru="" pu="" cb pb avail
+    case $tot in 1) ph="1 agent" ;; *) ph="$tot agents" ;; esac
     head="${RS}${WH}${ph}${RS}"
-    # Each form is kept twice: coloured for output, plain for measuring. vis_width counts the same cells either way, but on
-    # the plain text it has no SGR codes to walk, which keeps this function under its share of the frame budget.
-    [ "$sub_fail" -eq 0 ] || { crit+="${s}${RD}${sub_fail} failed${RS}";  pc+=" · $sub_fail failed"; }
-    [ "$sub_kill" -eq 0 ] || { crit+="${s}${RD}${sub_kill} killed${RS}";  pc+=" · $sub_kill killed"; }
-    [ "$sub_paus" -eq 0 ] || { crit+="${s}${OG}${sub_paus} paused${RS}";  pc+=" · $sub_paus paused"; }
-    [ "$sub_run"  -eq 0 ] || { rest+="${s}${GR}${sub_run} running${RS}";  pr+=" · $sub_run running"; }
-    [ "$sub_idle" -eq 0 ] || { rest+="${s}${DM}${sub_idle} idle${RS}";    pr+=" · $sub_idle idle"; }
-    [ "$sub_pend" -eq 0 ] || { rest+="${s}${DM}${sub_pend} pending${RS}"; pr+=" · $sub_pend pending"; }
-    [ "$sub_done" -eq 0 ] || { rest+="${s}${GR}${sub_done} done${RS}";    pr+=" · $sub_done done"; }
-    if ! $RIGHT_ALIGN || ! [ "${term_cols:-0}" -gt 0 ] 2>/dev/null; then _subline="$head$crit$rest"; return 0; fi
+    # Each part is kept twice: coloured for output (crit mid gn ru), plain for measuring (pc pm pg pu). Every state entry
+    # starts with the " · " joiner; the first one is swapped for " = " where the form prints every non-zero state entry.
+    case $f in 0) ;; *) crit+="${s}${RD}${f} failed${RS}"; pc+=" · $f failed" ;; esac
+    case $k in 0) ;; *) crit+="${s}${RD}${k} killed${RS}"; pc+=" · $k killed" ;; esac
+    case $p in 0) ;; *) crit+="${s}${OG}${p} paused${RS}"; pc+=" · $p paused" ;; esac
+    case $r in 0) ;; *) mid+="${s}${GR}${r} running${RS}"; pm+=" · $r running" ;; esac
+    case $i in 0) ;; *) mid+="${s}${DM}${i} idle${RS}"; pm+=" · $i idle" ;; esac
+    case $n in 0) ;; *) mid+="${s}${DM}${n} pending${RS}"; pm+=" · $n pending" ;; esac
+    case $res in 0) ;; *) mid+="${s}${CY}${res} resumable${RS}"; pm+=" · $res resumable" ;; esac
+    case $gone in 0) ;; *) gn="${s}${DM}${gone} gone${RS}"; pg=" · $gone gone" ;; esac
+    case $reu in 0) ;; *) ru="${SP} │ ${RS}${WH}reused ${reu}${RS}"; pu=" │ reused $reu" ;; esac
+    cb="$crit$mid$gn"
+    # Width unavailable (read_width leaves term_cols empty or digits) or alignment off: the full form, unbounded.
+    if ! $RIGHT_ALIGN; then _subline="$head$eq${cb#"$s"}$ru"; return 0; fi
+    case "$term_cols" in ''|*[!0-9]*|0) _subline="$head$eq${cb#"$s"}$ru"; return 0 ;; esac
     avail=$(( term_cols - EDGE_PAD ))
-    vis_width "$ph$pc$pr"; if [ "$_w" -le "$avail" ]; then _subline="$head$crit$rest"; return 0; fi
-    vis_width "$ph$pc";    if [ "$_w" -le "$avail" ]; then _subline="$head$crit"; return 0; fi
-    vis_width "$ph";       if [ "$_w" -le "$avail" ]; then _subline=$head; fi
+    # Form 1, full. Measured here rather than through _sub_fits because almost every frame prints it, and a function call
+    # is a noticeable share of the 0.3 ms budget on bash 3.2; the rule is the same (byte length first, see _sub_fits).
+    pb="$pc$pm$pg"; pb="$ph = ${pb# · }$pu"
+    if (( ${#pb} <= avail )) || { vis_width "$pb"; (( _w <= avail )); }; then _subline="$head$eq${cb#"$s"}$ru"; return 0; fi
+    # Form 2, without gone and without the reuse part. With neither present it is form 1's text, and with no other entry it
+    # is form 4's, so it is only measured when it differs from both; " = " stays unless a gone entry was left out.
+    if [ -n "$gn$ru" ] && [ -n "$pc$pm" ]; then
+        if [ -z "$gn" ]; then pb="$pc$pm"; _sub_fits "$ph = ${pb# · }" && { cb="$crit$mid"; _subline="$head$eq${cb#"$s"}"; return 0; }
+        else _sub_fits "$ph$pc$pm" && { _subline="$head$crit$mid"; return 0; }; fi
+    fi
+    # Form 3, the total plus the non-zero failed / killed / paused. With nothing else non-zero it is the text of a form that
+    # already failed, so it is only reached while it leaves a non-zero entry out, and its separator is always " · ".
+    [ -n "$crit" ] && [ -n "$mid$gn" ] && _sub_fits "$ph$pc" && { _subline="$head$crit"; return 0; }
+    # Form 4, the total alone; otherwise nothing.
+    _sub_fits "$ph" && _subline=$head
     return 0
+}
+
+# Does this plain summary text fit the drawable width $avail? Its byte length is never below its cell width (ASCII is one byte
+# a cell, · two bytes, │ three), so a byte length within the budget settles it with no scan; only a longer one is measured.
+# build_sub_line applies the same rule inline to its full form.
+_sub_fits() {   # $1=plain text, reads avail → rc 0 when it fits
+    [ "${#1}" -le "$avail" ] && return 0
+    vis_width "$1"; [ "$_w" -le "$avail" ]
 }
