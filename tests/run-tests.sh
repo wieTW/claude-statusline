@@ -1774,8 +1774,8 @@ x3g=$(x3rd "T sess-r 5 6 1 2 3 4"); [ "$x3g" = "5 6 | 0 0 0" ] && [ ! -s "$WORK/
   || { echo "  ★ FAIL X3 reader, eight-field line: [$x3g], want [5 6 | 0 0 0] and empty stderr"; x3bad=1; }
 x3g=$(x3rd "T sess-r 5 6 1 2 3 4 7 08 2 9"); [ "$x3g" = "5 6 | 7 0 2" ] \
   || { echo "  ★ FAIL X3 reader, counts judged one by one (7 08 2): [$x3g], want [5 6 | 7 0 2]"; x3bad=1; }
-x3g=$(x3rd "T other 5 6 1 2 3 4 7 7 7 9"); [ "$x3g" = " | 0 0 0" ] \
-  || { echo "  ★ FAIL X3 reader, another session's line: [$x3g], want [ | 0 0 0]"; x3bad=1; }
+x3g=$(x3rd "T other 5 6 1 2 3 4 7 7 7 9"); [ "$x3g" = "  | 0 0 0" ] \
+  || { echo "  ★ FAIL X3 reader, another session's line: [$x3g], want [  | 0 0 0] (both totals empty)"; x3bad=1; }
 [ "$x3bad" -eq 0 ] && echo "  X3 twelve canonical fields (96 10 sig 3 2 3 wf_mtime); reader adopts 3/0/1234567890, reads 08/x/11 digits/-1/+1/absent as 0, stderr empty OK" || fail=1
 
 echo "── X4. GATE: the signature includes the Workflow snapshot directory mtime; an eight-field line recomputes; the lock is released"
@@ -1897,7 +1897,20 @@ rucase "queued delivery" 1
 { tksend toolu_s; tkresult toolu_s '{"success":"true","resumedAgentId":"a0123456789abcdef"}'; } > "$RUF"; rucase "success is the string true" 0
 { tksend toolu_t; printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_x","content":"x"},{"type":"tool_result","tool_use_id":"toolu_t","content":"y"}]},"toolUseResult":{"success":true,"resumedAgentId":"a0123456789abcdef"}}'; } > "$RUF"
 rucase "the call answered only in a second tool_result block" 0
-[ "$rubad" -eq 0 ] && echo "  RU 11 transcripts: 3 / 1 / 0 / 0 / 1 / 0 / 0 / 1 / 0 / 0 / 0 reused as the rules say; session totals equal the base build's OK" || fail=1
+# A line that is not JSON at all (a crash left it, or Claude Code is still writing the last line while the recompute reads
+# the file) adds nothing and does not abort the pass: the resume still counts and the session total is the sum of the valid
+# lines. The base build's _sum_inout aborts on such a line and blanks the total, so this row is held against the same
+# transcript without its broken lines instead of against the base build.
+{ tksess ru1; cat "$TKS/ru1.jsonl"; tksend toolu_j; tkresult toolu_j "$TKRES"
+  printf '%s\n' '{"type":"assistant","message":{"id":"m_cut","usa'
+  printf '{"type":"assistant","message":{"id":"msg_after","usage":{"input_tokens":40,"output_tokens":2}}}\n'
+  printf '%s' '{"type":"user","message":{"role":"us'; } > "$RUF"
+rm -f "$TKF"; tku "$RUF" sess-ru
+ruvalid=$(grep -v '"m_cut","usa$' "$RUF" | sed '$d' | ( . "$SL/lib/collect.sh"; _sum_inout ))
+[ "$(tkf sess-ru 3 11 | awk '{print $1, $9}')" = "$ruvalid 1" ] \
+  || { echo "  ★ FAIL RU broken JSON lines: session total and reused [$(tkf sess-ru 3 11 | awk '{print $1, $9}')], want [$ruvalid 1] (the valid lines' total, one resume)"; rubad=1; }
+[ ! -s "$WORK/tku.err" ] || { echo "  ★ FAIL RU broken JSON lines: stderr [$(head -c 200 "$WORK/tku.err")]"; rubad=1; }
+[ "$rubad" -eq 0 ] && echo "  RU 12 transcripts: 3 / 1 / 0 / 0 / 1 / 0 / 0 / 1 / 0 / 0 / 0 / 1 reused as the rules say; session totals equal the base build's (the valid lines' total past broken JSON) OK" || fail=1
 
 echo "── RU2. ORACLE: tokens_update agrees with tests/reuse-oracle.py on a text-free fixture reduced from a real transcript"
 # tests/fixtures/reuse-bc3d1f98.jsonl keeps, per line of a real main transcript, only the line type, each content block's
@@ -3678,7 +3691,7 @@ else
 fi
 # (b) Timings, measured and printed, not asserted: a fraction of a millisecond of budget is far inside the jitter of a
 #     ~30 ms frame on a shared machine. The whole-process medians make a regression visible; the in-process figure is the
-#     summary line's own share (read_tokens + read_sub_state + build_sub_line, 400 calls per sample, median of 5 samples)
+#     summary line's own share (read_tokens + read_sub_state + build_sub_line, 1000 calls per sample, median of 5 samples)
 #     with a fresh state file and counts 9 2 3 against neither, which the spec bounds at 0.3 ms.
 python3 - "$SL" "$SUB6H" "$SUBSID" "$SUBJ" "$SUB6SA" "$(printf '%s' "$SAREAL1" | jq -c '.session_id="sl-sepdemo"')" <<'PYTIME'
 import sys, os, subprocess, time, statistics
@@ -3706,7 +3719,7 @@ a1 = med(os.path.join(sl, "subagent-status-line.sh"), sa_uuid, None)
 print("  NOTE SUB6(b) medians of 11 (measured, not asserted): session line %.1f ms without state or counts, %.1f ms with (%+.1f); "
       "subagent command %.1f ms without a write, %.1f ms with (%+.1f)" % (s0, s1, s1 - s0, a0, a1, a1 - a0))
 PYTIME
-sub6ip() {  # $1=with|without → seconds for 400 calls of the summary line's per-frame work, one sample
+sub6ip() {  # $1=with|without → seconds for 1000 calls of the summary line's per-frame work, one sample
   ( export HOME="$SUB6H"; . "$SL/lib/collect.sh"; . "$SL/lib/render.sh"
     RIGHT_ALIGN=true; EDGE_PAD=4; term_cols=140; _theme=""; STYLE="$SASTYLE"; load_palette; session_id=$SUBSID; now=$(date +%s)
     mkdir -p -m 700 "$SUB6H/.claude/sl-subagents"
@@ -3715,14 +3728,14 @@ sub6ip() {  # $1=with|without → seconds for 400 calls of the summary line's pe
       printf 'T %s 0 0 0 0 0 0 9 2 3 0\n' "$SUBSID" > "$SUB6H/.claude/sl-tokens-cache"
     else rm -f "$SUB6H/.claude/sl-subagents/$SUBSID" "$SUB6H/.claude/sl-tokens-cache"; fi
     TIMEFORMAT=%R; i=0
-    { time while [ "$i" -lt 400 ]; do read_tokens; read_sub_state; build_sub_line; i=$((i + 1)); done; } 2>&1 )
+    { time while [ "$i" -lt 1000 ]; do read_tokens; read_sub_state; build_sub_line; i=$((i + 1)); done; } 2>&1 )
 }
 sub6w=""; sub6o=""
 for _ in 1 2 3 4 5; do sub6w="$sub6w $(sub6ip with)"; sub6o="$sub6o $(sub6ip without)"; done
 python3 -c '
 import sys, statistics
 w = statistics.median(float(x) for x in sys.argv[1].split()); o = statistics.median(float(x) for x in sys.argv[2].split())
-print("  NOTE SUB6(d) in-process, median of 5 x 400 calls (measured, not asserted): %.3f ms per frame with a fresh state file and counts 9 2 3, %.3f ms with neither, %+.3f ms (bound 0.3)" % (w / 0.4, o / 0.4, (w - o) / 0.4))' "$sub6w" "$sub6o"
+print("  NOTE SUB6(d) in-process, median of 5 x 1000 calls (measured, not asserted): %.3f ms per frame with a fresh state file and counts 9 2 3, %.3f ms with neither, %+.3f ms (bound 0.3)" % (w, o, w - o))' "$sub6w" "$sub6o"
 rm -f "$SUB6H/.claude/sl-subagents/$SUBSID" "$SUB6H/.claude/sl-tokens-cache"
 sub6settle; tkreset
 [ "$sub6bad" -eq 0 ] && echo "  SUB6 session line starts the same commands with state + counts; recompute and gate hit start the base build's commands; subagent command starts exactly one more (mv) OK" || fail=1
