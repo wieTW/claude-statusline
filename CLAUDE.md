@@ -55,11 +55,14 @@ CC re-renders the statusline through its own style model and drops OSC 8, so the
 statusline publishes this pane's directory to `~/.claude/sl-cwd/<claude pid>`, and an iTerm2 Smart Selection rule
 opens it through `scripts/open-pane-dir.sh`. See "Clickable path" below.
 A second entry point, `subagent-status-line.sh` (setting `subagentStatusLine`), draws Claude Code's subagent rows and
-hands this session's per-class counts to the session line through `~/.claude/sl-subagents/<session_id>`. While that state
-is fresh the session line command prints **one summary line** (`7 agents · 1 failed · 1 paused · 3 running · 1 idle · 1 pending`)
-below the session line (`SUB_LINE_POS=below`); with no subagents its output is exactly the single line. Each subagent row
-reads `RUN  [  12m] Fold 682173 into 681727 │ 13% │ 128K │ Opus 5(1M) │ Confirming mirror refs after cleanup`. See
-"Subagent rows and the summary line" below.
+hands this session's per-class counts to the session line through `~/.claude/sl-subagents/<session_id>`; that file is
+all it hands over. For a session with counted agents the session line command prints **one summary line** below the
+session line (`SUB_LINE_POS=below`), e.g. `5 agents = 1 running · 2 resumable · 2 gone │ reused 3`: the panel classes
+come from that state file while it is fresh, and `agents_top`, `agents_gone` and `reused` (hence resumable and gone)
+from the session line's own token recompute through this session's token cache line, so the line stays after every
+agent has finished. Its output equals the previous build's only when there is no usable state file and no counted
+agent. Each subagent row reads `RUN  [  12m] Fold 682173 into 681727 │ 13% │ 128K │ Opus 5(1M) │ Confirming mirror refs
+after cleanup`. See "Subagent rows and the summary line" below.
 
 ## Commands
 
@@ -88,11 +91,15 @@ bash assets/generate.sh
 `A2`, `B`… through the alphabet, plus `G` perf at the very end). Key feature sections:
 `T`/`T2` = rate-sync rule matrix + concurrency, `U` = last-msg age (incl. cross-day),
 `DUR` = session-duration primary, `API` = API-thinking-time primary + `fmt_dur_s` + 3-level fallback,
-`V` = parse_input positional sentinel, `W`/`X`/`X2` = token display/dedup/prune,
+`V` = parse_input positional sentinel, `W`/`X`/`X2` = token display/dedup/prune, `X3`–`X6` = twelve-field cache line +
+count reader / gate on the Workflow snapshot directory / data sources / dedup with a resume, `CNT` = agents_top and
+agents_gone per file layout, `RU`/`RU2` = reused rules and the agreement with `tests/reuse-oracle.py` on
+`tests/fixtures/reuse-bc3d1f98.jsonl`,
 `CTX` = budget-aware context meter + 200k cliff, `Y` = burn projection, `CLK` = path-click publish + opener,
 `EFF` = effort mode (`ultra` detection), `Z`/`Z1`–`Z5` = adaptive-layout 14-step degrade,
-`SA1`–`SA9` = subagent rows + the state file, `SUB1`–`SUB6` = summary line (content, absence, tiers, session line
-unchanged, end to end, cost), `SET` = no settings file ever written. A failure prints `★ FAIL` and the script exits 1. There is **no
+`SA1`–`SA9` = subagent rows + the state file, `SUB1`–`SUB8` = summary line (content, absence, tiers, session line
+unchanged, freshness, cost incl. the recompute's processes, the resumable/gone derivation, the boundary against the base
+build pinned at `SUBBASE_REV` or `SL_BASE_DIR`), `SET` = no settings file ever written. A failure prints `★ FAIL` and the script exits 1. There is **no
 per-test flag**; to isolate a case, read its labeled output or temporarily edit the
 script. The harness is self-locating (`SL=$(cd "$(dirname "$0")/.." …)`) and uses a
 fresh `mktemp` work dir + fake `$HOME`, so it survives directory renames and tmp clears.
@@ -321,14 +328,29 @@ hot path, so the foreground only ever **reads** a tiny one-line-per-session cach
 `~/.claude/sl-tokens-cache` (`read_tokens`); a **detached** background job
 (`start_tokens_job` → `tokens_update`) re-sums and rewrites the cache for the *next* frame,
 gated on the transcript's size/mtime so it only recomputes when sources changed. So this
-frame shows the previous result (first-ever frame: nothing). Cache line:
-`T <sid> <session_tokens> <subagent_tokens> <main_size> <main_mtime> <sub_size> <sub_mtime>`;
+frame shows the previous result (first-ever frame: nothing). Cache line (twelve fields):
+`T <sid> <session_tokens> <subagent_tokens> <main_size> <main_mtime> <sub_size> <sub_mtime> <agents_top> <agents_gone> <reused> <wf_mtime>`;
 subagent transcripts are summed from `<transcript without extension>/subagents/**/agent-*.jsonl`.
 **`_sum_inout` dedups by `.message.id`** — CC writes one JSONL row per content block, each
 repeating the same message-level usage, so a naive per-row sum over-counts (~10x on real
 logs). The rewrite is single-flighted by an `mkdir` lock (stale-stolen after 30s) and prunes
-`T`-lines whose `main_mtime` is older than `RL_REG_TTL` so the file can't grow unbounded.
-Test sections `W` (display) / `X` (dedup) / `X2` (prune) cover it.
+`T`-lines of eight or twelve fields whose `main_mtime` is older than `RL_REG_TTL` so the file can't grow unbounded
+(eight-field lines are the ones written before the agent counts; other shapes are kept verbatim).
+
+The same recompute counts the session's agents for the summary line, so the frame never lists transcript files itself
+(0.2 ms at 6 agents, 6.9 ms at 128): `agents_top` = `agent-*.jsonl` files directly in `subagents/`; `agents_gone` =
+`subagents/workflows/<runId>/agent-<id>.jsonl` with no top-level `agent-<id>.jsonl` and an existing
+`<transcript without extension>/workflows/<runId>.json` (CC writes that snapshot once, when the run has ended; a running
+run's workers are not counted). Both are bash globs and tests, no process. `reused` comes from `_sum_main`, the main
+transcript's sibling of `_sum_inout`: one jq pass that prints the session total (the `_sum_inout` expression verbatim,
+inside `try`, so an odd line adds nothing instead of aborting the pass) and the number of distinct `tool_use_id`s of
+SendMessage calls answered by a first `tool_result` whose `toolUseResult` is an object with `success == true` and a
+string `resumedAgentId` or a message starting with `Message queued for delivery to `. `wf_mtime` (mtime of the `workflows/`
+directory, 0 when absent) is read by the same `stat` as the main transcript and is part of the gate, because the end of
+a run changes `agents_gone` without touching any transcript; an eight-field line is a gate miss, so it is rewritten with
+the counts. `read_tokens` adopts each count only as `0` or 1-9 plus at most nine digits (anything else reads as 0, since
+`08` is an arithmetic error). Process counts of the recompute and of the frame are the same as before the counts existed
+(`SUB6`). Test sections `W` (display) / `X` (dedup) / `X2` (prune) / `X3`–`X6`, `CNT`, `RU`, `RU2` cover it.
 
 ### Session peer reference (`read_peer_ref` / `peer_ref_update`)
 
@@ -514,20 +536,41 @@ both-fields-unusable fallbacks down the three-level chain.
 The session line reads that file in `read_sub_state` (lib/collect.sh) with builtins only: UUID gate (`sid_persistable`),
 link and shape refusals, `V1` plus eight fields of 1 to 10 digits with single spaces and **no leading zero** (bash
 arithmetic would read `08` as invalid octal and `010` as 8), stale when older than `SUB_STALE=20` s, refused when dated
-more than `SUB_FUTURE=5` s ahead, absent when the total is 0. `build_sub_line` (lib/render.sh) renders `N agents`
-(`1 agent` for one) in `WH`, then `<count> <word>` for each non-zero class in the order `failed killed paused running idle
-pending done`, each entry in its marker colour, joined by ` · ` in `SP`. It starts with `ESC[0m` and ends with one: Claude
-Code carries a line's colour into the next line, so the leading reset keeps the session line's colour out of the summary
-line without touching the session line's bytes. It narrows against the drawable width: full, then `N agents` + the
-non-zero failed/killed/paused, then `N agents`, then nothing; width unknown → full. The entry point prints it after
-`render_line`, on the line below the session line, because `SUB_LINE_POS=below` (shipped; `above` prints it first; not a
-user knob; the tests read the constant, and `SUB1`, `SUB4`, `SUB5` and `T4(e)` pin the line positions). The session
-line itself is untouched: same 14 steps, same bytes. Cost: zero
-added processes on the session line (about 0.26 ms in-process with a fresh file); one `mv` per subagent-command run.
+more than `SUB_FUTURE=5` s ahead, all classes left empty (counted as 0; `build_sub_line`'s early exit relies on the empty
+form) when the total is 0. An unusable file is simply no state: the summary
+line is then built from the agent counts alone (absent when they are 0 too), byte-identical to the frame without the file.
 
-**Timing** (the summary line is only as fresh as the session line's redraw): current while the main conversation is
-active; up to about 60 s behind the rows while it is idle (`refreshInterval`, kept at 60 s); gone within about 110 s
-after the last subagent finishes (30 s `DONE` retention + 20 s `SUB_STALE` + up to 60 s redraw).
+`build_sub_line` (lib/render.sh) renders scheme B: `<total> agents` (`1 agent` for one) in `WH`, ` = `, the non-zero
+state entries joined by ` · `, then ` │ reused <N>` in `WH` when `reused` > 0, e.g.
+`5 agents = 1 running · 2 resumable · 2 gone │ reused 3` while one agent runs and
+`5 agents = 3 resumable · 2 gone │ reused 3` once every agent has finished. Derivation per frame: `active` = FAIL + KILL +
+PAUS + RUN + IDLE + PEND from the state file; `resumable` = max(DONE, `agents_top` - `active`) (the DONE floor keeps a
+completed task on the line while the cache has no counts yet); `gone` = `agents_gone`; total = `active` + `resumable` +
+`gone`, so the entries add up to it (`reused` is an event count, not part of it); no `done` entry. Order and roles:
+`failed` `killed` (`RD`), `paused` (`OG`), `running` (`GR`), `idle` `pending` (`DM`), `resumable` (`CY`), `gone` (`DM`);
+` = `, ` · `, ` │ ` in `SP`. Nothing is printed when the total is 0, a reuse count alone included. It starts with `ESC[0m`
+and ends with one: Claude Code carries a line's colour into the next line, so the leading reset keeps the session line's
+colour out of the summary line without touching the session line's bytes. Five tiers against the drawable width: full;
+without `gone` and without the reuse part; `N agents` + the non-zero failed/killed/paused; `N agents`; nothing; width
+unknown → full. The separator after the total is ` = ` only when the form prints every non-zero state entry, otherwise
+` · ` (`6 agents · 1 paused · 1 running · 2 resumable`), so the line never shows a false equation. A form's plain text
+is measured by its byte length first (never below its cell width here) and only measured with `vis_width` when longer than
+the budget. The entry point prints it after `render_line`, on the line below the session line, because
+`SUB_LINE_POS=below` (shipped; `above` prints it first; not a user knob; the tests read the constant, and `SUB1`, `SUB4`,
+`SUB5` and `T4(e)` pin the line positions). The session line itself is untouched: same 14 steps, same bytes. Cost: zero
+added processes on the session line and in the recompute (`SUB6`); in-process the summary line's share (read_tokens +
+read_sub_state + build_sub_line, fresh file and counts against neither) measured about 0.28 ms against 0.27 ms for the
+previous build (budget 0.3 ms); one `mv` per subagent-command run.
+
+**Timing** (the summary line is only as fresh as the session line's redraw): the failed, killed, paused, running, idle and
+pending entries are current while the main conversation is active (every redraw reads a write at most one 5 s tick old);
+the resumable, gone and reused counts are up to one recompute behind (a frame shows the counts of the last recompute that
+had finished when it read them, usually one an earlier frame started; its own detached recompute can win that race on a
+small transcript; a recompute runs only after the main transcript, a subagent transcript or the Workflow snapshot
+directory changed); the line can lag the rows by up to about 60 s while the conversation is idle (`refreshInterval`, kept at 60 s);
+and after the last subagent finishes the line does not disappear: the finished agents move from the panel classes to
+resumable or gone, the total stays, and the line stays for as long as the session's token cache line counts them (it is
+kept while the main transcript was touched within `RL_REG_TTL`; a session that never dispatched an agent has no line).
 
 Claude Code facts this rests on, read from the 2.1.287 binary. **Check these first after a Claude Code upgrade**:
 F1 the subagent command runs on a 5 s tick chain while a task exists (single-flight, 5000 ms timeout, never with zero
@@ -536,8 +579,13 @@ tasks), and `SUB_STALE` is derived from that tick; F2 the payload fields (`statu
 30 s retention of finished tasks; F3 `tokenSamples` gets one entry per tick and keeps the last 16 (the IDLE window);
 F4 only `running`/`completed`/`failed`/`killed` are written for `local_agent`, so `PEND`/`PAUS` may never appear;
 F5 rows with `""` content are filtered and the rest fold into `↓ N more` in Claude Code's order. If the rows go back to
-Claude Code's default, check the payload field names; if `IDLE` never or always shows, the 16-sample window; if the
-summary line flickers off while agents run, the 5 s tick against `SUB_STALE`.
+Claude Code's default, check the payload field names; if `IDLE` never or always shows, the 16-sample window; if running
+agents flicker into `resumable` (or the line off) while they run, the 5 s tick against `SUB_STALE`. The agent counts rest
+on facts read from the 2.1.288 binary and this machine's files: the payload holds only `local_agent` tasks; a task id is the
+`<id>` of `agent-<id>.jsonl`; Workflow workers never appear in the payload; `<session dir>/workflows/<runId>.json` is
+written once, when a run has ended; a SendMessage result is a `toolUseResult` object (`resumedAgentId` on a resume, the
+`Message queued for delivery to ` message on a queued delivery). If `gone` stays 0 after a Workflow ends, check the
+snapshot path; if `reused` stays 0 after a resume, check the `toolUseResult` shape against `tests/reuse-oracle.py`.
 
 ## Hard rules — violating these reintroduces fixed bugs
 
@@ -581,7 +629,9 @@ terminals or with perl absent; rate-limit "remaining" is clamped to ≥0%. The f
 per-session **registry record**, satisfies the same invariant by construction rather than by filtering — see
 "Session peer reference" — so a hostile record can contribute a six-hex digest to the line and nothing else. The fifth,
 `~/.claude/sl-subagents/<session_id>`, does the same: escape bytes, C1 bytes, a 4 KB line, a leading zero, a link or the
-wrong kind of file all make the summary line absent with nothing on stderr (section `SUB2`).
+wrong kind of file all count as no state at all, with nothing on stderr. The summary line is then built from the agent
+counts in the session's own token cache line alone, byte-identical to the same frame without the file, and absent when
+those counts are 0 too; the counts reach the line only as digits `read_tokens` accepted (section `SUB2`).
 
 ### Clickable path (`PATH_CLICK` + `scripts/open-pane-dir.sh`)
 

@@ -3,7 +3,7 @@
 <p align="center"><b>Idle Claude Code sessions keep their last quota&nbsp;%. This line shares the freshest —
 and warns <code>↘21m</code> before you run dry.</b></p>
 
-<p align="center">One colored line, plus a summary line while subagents run, for <a href="https://claude.ai/code">Claude Code</a> ·
+<p align="center">One colored line, plus a summary line once a session has run subagents, for <a href="https://claude.ai/code">Claude Code</a> ·
 macOS · stock bash 3.2 · <code>jq</code> is the only dependency · ~26&nbsp;ms a frame</p>
 
 <p align="center">
@@ -195,7 +195,7 @@ If nothing opens, check `ls ~/.claude/sl-cwd/` — it should hold one file per o
 
 ```
 claude-statusline │ Opus 4.8 │              42%                             main │ auth-refactor
-7 agents · 1 failed · 1 paused · 3 running · 1 idle · 1 pending
+7 agents = 1 failed · 1 paused · 3 running · 1 idle · 1 pending
 ```
 
 ```
@@ -211,8 +211,9 @@ PEND [    -] Sweep stale state files │ 0% │ 0 │ Haiku 4.5(200K)
 Claude Code lists the subagents it is currently running, one row each, and by default a row shows only the
 current activity. Run several at once and you cannot tell which one is stuck, which one is on the expensive model,
 or which one is about to fill its context window. `subagent-status-line.sh` takes those rows over (the second
-block above), and while any subagent exists the main line gains a **summary line** directly below it (the first
-block). Both blocks are real output of one seven-task payload, rendered through `scripts/sandbox-run.sh`.
+block above), and once a session has dispatched an agent the main line gains a **summary line** directly below it
+(the first block), which stays after every agent has finished. Both blocks are real output of one seven-task payload,
+rendered through `scripts/sandbox-run.sh`.
 
 **The row** reads: status, elapsed time in brackets, task description, then the numbers (context %, tokens, model),
 then the current activity, each part after the description set off by the same `│`. Only the status and the elapsed
@@ -233,25 +234,56 @@ for it, and so does a task without a model or any text. Nothing is ever guessed.
 gives up, in this order and only as much as it must: the activity is shortened, then dropped, then the tokens, the
 model and the elapsed time, then the description is shortened; status and context % are never dropped.
 
-**The summary line** counts every subagent task the script can classify: `N agents`, then each class with its count
-in the order failed, killed, paused, running, idle, pending, done, leaving out classes with a count of zero. That
-includes rows Claude Code folds into `↓ N more` after its first five, finished agents Claude Code keeps listed for
-30 s, and nested subagents, so `N agents` can be larger than the number of rows on screen. On a narrow terminal it
-shrinks to `7 agents · 1 failed · 1 paused`, then `7 agents`, then disappears; it never takes a column from the
-session line above it. With no subagents there is no summary line at all, and the session line is exactly what it was.
+**The summary line** counts every agent of the session: `N agents`, then ` = ` and each state with its count, in the
+order failed, killed, paused, running, idle, pending, resumable, gone, leaving out states with a count of zero, then
+` │ reused N` when the session has called an agent back. The entries always add up to `N`:
+
+```
+5 agents = 1 running · 2 resumable · 2 gone │ reused 3
+5 agents = 3 resumable · 2 gone │ reused 3
+```
+
+The first line is a session with one agent still running, the second the same session once every agent has finished.
+
+- **failed** … **pending** are the agents Claude Code lists right now, classified like the rows. That includes rows it
+  folds into `↓ N more` after its first five and nested subagents, so `N` can be larger than the number of rows.
+- **resumable** are finished agents SendMessage can still call back: every agent with its own transcript in the
+  session's `subagents/` directory that is not counted above. A task Claude Code reports as completed is resumable;
+  there is no `done` entry.
+- **gone** are finished Workflow workers that cannot be called back: their transcript sits only inside an ended run.
+  Workers of a run still in progress are not counted at all.
+- **reused N** is how often this session actually called an agent back: successful SendMessage resumes and queued
+  deliveries in the main transcript, each call counted once. It is an event count, not part of `N`.
+
+On a narrow terminal it shrinks in this order, never taking a column from the session line above it: the full line;
+the line without `gone` and without the reuse part; `N agents` and the failed, killed and paused entries; `N agents`
+alone; nothing. ` = ` stays only while every non-zero state is still printed; a shorter form that leaves one out
+says ` · ` instead (`6 agents · 1 paused · 1 running · 2 resumable`), so the line never shows an equation that does
+not hold. The line stays after every agent has finished; it is absent only for a session without counted agents
+(one that never dispatched an agent), and then the session line is exactly what it was.
 
 The two scripts never talk directly. Every time Claude Code runs the subagent command (every 5 s while a subagent
-exists) it writes this session's counts to `~/.claude/sl-subagents/<session_id>`, and every session-line redraw
-reads that file. That decides how current the summary line is:
+exists) it writes this session's panel counts to `~/.claude/sl-subagents/<session_id>`, and every session-line redraw
+reads that file. That file is all the subagent command hands over: the resumable and gone counts and the reuse count
+come from the session line's own detached token recompute, which counts the transcript files and reads the main
+transcript in the same pass that sums the tokens and keeps the result in this session's line of the token cache
+(`~/.claude/sl-tokens-cache`). So the session line's output is the same as before only when there is no usable state
+file and no counted agent; an unusable state file just means no panel counts, and the counted agents still show.
+That decides how current the summary line is:
 
-- While the main conversation is active, it is current: every redraw reads a write at most one 5 s tick old.
-- While the main conversation is idle and only background subagents run, it can lag the rows by up to about 60 s,
-  the session line's own `refreshInterval`.
-- After the last subagent finishes, it disappears within about 110 s: up to 30 s while Claude Code still lists the
-  finished task, 20 s until the last write counts as stale, and up to 60 s until the next redraw.
+- While the main conversation is active, the failed, killed, paused, running, idle and pending entries are current:
+  every redraw reads a write at most one 5 s tick old.
+- The resumable, gone and reused counts are up to one recompute behind: a frame shows the counts of the last recompute
+  that had finished when it read them, usually one an earlier frame started, and a recompute runs only after the main
+  transcript, a subagent transcript or the session's Workflow snapshot directory changed.
+- While the main conversation is idle and only background subagents run, the line can lag the rows by up to
+  about 60 s, the session line's own `refreshInterval`.
+- After the last subagent finishes, the line does not disappear: the finished agents move from the panel states to
+  resumable or gone, `N` stays the same, and the line stays for as long as the session's token cache line counts them.
 
 The subagent command is a second entry point, wired up separately and **not** touched by `install.sh` — add it to
-`~/.claude/settings.json` yourself (without it there are no custom rows and no summary line):
+`~/.claude/settings.json` yourself (without it there are no custom rows, and the summary line has no panel counts, so
+it shows every agent that has a transcript as resumable):
 
 ```json
 {
