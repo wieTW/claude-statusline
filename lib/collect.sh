@@ -3,6 +3,7 @@
 # collect.sh — input collection: stdin JSON parsing + theme / width / git / effort collected concurrently in the background
 #
 # READS : stdin (statusline JSON), $HOME/.claude.json, $HOME/.claude/settings.json, transcript,
+#         its session directory (subagents/**/agent-*.jsonl, workflows/<runId>.json; detached token recompute only),
 #         $HOME/.claude/sessions/<claude pid>.json (Claude Code's own per-session registry record — untrusted input),
 #         the claude process's argument list (`ps -o args=` of $PPID, effort-mode fallback only),
 #         $HOME/.claude/sl-subagents/<session_id> (subagent counts written by subagent-status-line.sh, untrusted input)
@@ -10,7 +11,7 @@
 #         five_h seven_d five_reset seven_reset session_id transcript_path exceeds_200k dur_ms api_ms now act_epoch
 #         git_branch git_dirty git_ins git_del effort_mode _theme term_cols
 #         ctx_in_tok ctx_cc_tok ctx_cr_tok ctx_out_tok ctx_win_size
-#         session_tokens subagent_tokens burn_tte
+#         session_tokens subagent_tokens agents_top agents_gone agents_reused burn_tte
 #         quota_label quota_pct quota_sev quota_at peer_ref
 #         sub_fail sub_kill sub_paus sub_run sub_idle sub_pend sub_done
 #
@@ -612,35 +613,83 @@ _sighting_sweep() {
 # JSONL sums (~60ms over ~6MB) only when the source files' size/mtime changed (gate), single-flighted by an mkdir lock.
 # So a re-sum happens at most once per turn, off the hot path; this frame shows the previous result (first-ever frame: nothing).
 # in+out is deliberately cache-free so the number is stable across prompt-cache expiry/rewrite (that churn lands in cache_creation).
-# Cache (one line per session):  T <sid> <session_tokens> <subagent_tokens> <main_size> <main_mtime> <sub_size> <sub_mtime>
-# On rewrite, stale lines (main_mtime older than RL_REG_TTL) are pruned so the file can't grow without bound across sessions.
-# subagent transcripts live alongside the main one: <transcript_path without extension>/subagents/**/agent-*.jsonl
+# The same recompute also counts this session's agents for the subagent summary line (build_sub_line), so the frame reads them
+# from this cache too instead of listing transcript files itself (0.2 ms at 6 agents, 6.9 ms at 128, far over its budget).
+# Cache (one line per session, twelve fields):
+#   T <sid> <session_tokens> <subagent_tokens> <main_size> <main_mtime> <sub_size> <sub_mtime> <agents_top> <agents_gone> <reused> <wf_mtime>
+# On rewrite, stale T lines of eight or twelve fields (main_mtime older than RL_REG_TTL) are pruned so the file can't grow
+# without bound across sessions; eight-field lines are the ones written before the agent counts existed.
+# The session directory is <transcript_path without extension>/: its subagents/**/agent-*.jsonl are the subagent transcripts,
+# and its workflows/<runId>.json is the snapshot Claude Code writes once, when a Workflow run has ended.
+#   agents_top  = agent-*.jsonl files directly in subagents/ (every agent SendMessage can still resume: an Agent-tool agent,
+#                 or a Workflow worker that was resumed once and so gained a top-level transcript)
+#   agents_gone = subagents/workflows/<runId>/agent-<id>.jsonl with no top-level agent-<id>.jsonl and an existing
+#                 workflows/<runId>.json (a finished worker that cannot be resumed; a running run has no snapshot yet)
+#   reused      = distinct tool_use_ids of successful SendMessage resumes or queued deliveries in the main transcript (_sum_main)
+#   wf_mtime    = mtime of the workflows/ directory (0 when absent): the end of a run changes agents_gone without touching any
+#                 transcript, so it is part of the gate's signature
 TOKENS_CACHE="$HOME/.claude/sl-tokens-cache"
 
 # in+out (cache excluded) summed over a stream of transcript JSONL on stdin; streamed (reduce inputs), not slurped.
 # Dedup by .message.id: CC writes one JSONL row per assistant content block (text/thinking/tool_use), each repeating the
 # SAME message-level usage, so a naive per-row sum multiplies every message by its block count (measured ~10x on real logs).
 # A streamed seen-set keyed on message.id counts each message once; a row with no id (none in practice) falls through and counts.
-_sum_inout() { jq -n 'reduce inputs as $l ({s:0,seen:{}};
-    ($l.message.usage) as $u
+# The step is defined once and used by both summations below, so the session total and the subagent total cannot drift apart.
+_JQ_TOK='def tok($l): ($l.message.usage) as $u
     | if $u == null then .
       else ($l.message.id) as $id
         | if ($id != null) and (.seen[$id] == true) then .
           else (if $id != null then .seen[$id] = true else . end)
                | .s += (($u.input_tokens // 0) + ($u.output_tokens // 0))
           end
-      end) | .s' 2>/dev/null; }
+      end;'
+_sum_inout() { jq -n "$_JQ_TOK"' reduce inputs as $l ({s:0,seen:{}}; tok($l)) | .s' 2>/dev/null; }
 
-# Foreground: read this session's cached totals (fast, tiny file). Empty when no clean sid or no cache line yet.
+# The main transcript's sibling of _sum_inout: one streamed pass that prints "<session_tokens> <reused>", so the main transcript
+# is still read by one jq per recompute. The token step is the same tok, so the session total is the one _sum_inout gives.
+# Nothing in one line can abort the pass and blank both numbers: lines are read raw and parsed one by one (fromjson?), so a
+# line that is not JSON (a crash leftover, or the last line while Claude Code is still writing it) is skipped, and tok runs
+# inside try, so a JSON value _sum_inout would choke on (one that is not an object, a usage of the wrong type) adds nothing.
+# reused counts the distinct tool_use_ids for which an earlier assistant line holds a SendMessage tool_use block with that id,
+# a user line's first tool_result block answers it, and that line's toolUseResult is an object with success == true and
+# either a string resumedAgentId (a resume) or a message starting with "Message queued for delivery to " (a queued delivery).
+# A message to another session has neither, and text that merely quotes these strings is never a toolUseResult field, so
+# neither counts. Every index is type-guarded.
+_sum_main() { jq -n -R -r "$_JQ_TOK"' reduce (inputs | fromjson?) as $l ({s:0,seen:{},send:{},r:{}};
+    . as $st
+    | (try tok($l) catch $st)
+    | if ($l | type) == "object" and ($l.message | type) == "object" and ($l.message.content | type) == "array" then
+        if $l.type == "assistant" then
+          reduce ($l.message.content[]
+                  | select(type == "object" and .type == "tool_use" and .name == "SendMessage" and (.id | type) == "string")
+                  | .id) as $k (.; .send[$k] = true)
+        elif $l.type == "user" then
+          ([$l.message.content[] | select(type == "object" and .type == "tool_result")][0].tool_use_id) as $t
+          | ($l.toolUseResult) as $res
+          | if ($t | type) == "string" and .send[$t] == true and ($res | type) == "object" and $res.success == true
+               and ((($res.resumedAgentId | type) == "string")
+                    or ((($res.message | type) == "string") and ($res.message | startswith("Message queued for delivery to "))))
+            then .r[$t] = true else . end
+        else . end
+      else . end) | "\(.s) \(.r | length)"' 2>/dev/null; }
+
+# Foreground: read this session's cached totals and agent counts (fast, tiny file, builtins only). Totals empty and counts 0
+# when there is no clean sid or no cache line yet; counts 0 also on an eight-field line written before the counts existed.
+# A count is adopted only as 0, or 1-9 followed by at most nine digits: it goes into shell arithmetic, where a leading zero
+# is octal (08 is an error, 010 is 8). Each check is one case: empty, a non-digit, a leading zero before more digits, or
+# eleven characters or more keep the 0; written out rather than called, to stay inside the frame budget.
 read_tokens() {
-    session_tokens=""; subagent_tokens=""
+    session_tokens=""; subagent_tokens=""; agents_top=0; agents_gone=0; agents_reused=0
     case "$session_id" in ''|*/*|*..*) return 0 ;; esac   # need a clean sid to key the line (same posture as last-msg)
     [ -f "$TOKENS_CACHE" ] || return 0
-    local tag s st sat rest
-    while IFS=' ' read -r tag s st sat rest; do
+    local tag s st sat mz mt sz smt top gone reu rest
+    while IFS=' ' read -r tag s st sat mz mt sz smt top gone reu rest; do
         [ "$tag" = "T" ] && [ "$s" = "$session_id" ] || continue
         case "$st"  in ''|*[!0-9]*) ;; *) session_tokens="$st"  ;; esac
         case "$sat" in ''|*[!0-9]*) ;; *) subagent_tokens="$sat" ;; esac
+        case "$top"  in ''|*[!0-9]*|0?*|???????????*) ;; *) agents_top=$top ;; esac
+        case "$gone" in ''|*[!0-9]*|0?*|???????????*) ;; *) agents_gone=$gone ;; esac
+        case "$reu"  in ''|*[!0-9]*|0?*|???????????*) ;; *) agents_reused=$reu ;; esac
         break
     done < "$TOKENS_CACHE"
 }
@@ -734,8 +783,8 @@ cwdmap_update() {   # $1=cwd $2=claude pid — detached worker: publish, then re
 tokens_update() {   # $1=transcript_path $2=sid $3=now — detached worker: gate on size/mtime, recompute + rewrite this sid's line
     umask 077                                            # token cache/tmp/lock created private (600/700): holds session IDs + token counts. Subshell-scoped (detached bg job / test subshell).
     local tp=$1 sid=$2 nowsec=$3 cache="$TOKENS_CACHE" lock="$TOKENS_CACHE.lock"
-    local _b=${1##*/} subdir                              # strip the extension from the BASENAME only — NOT the last dot
-    subdir="${1%/*}/${_b%.*}/subagents"                   # anywhere in the path, so a dotted parent dir can't misdirect find
+    local _b=${1##*/} sd subdir                          # strip the extension from the BASENAME only, NOT the last dot
+    sd="${1%/*}/${_b%.*}"; subdir="$sd/subagents"         # anywhere in the path, so a dotted parent dir can't misdirect find
     if ! mkdir "$lock" 2>/dev/null; then            # single-flight: at most one recompute in flight
         local lmt
         lmt=$(stat -f '%m' "$lock" 2>/dev/null)     # steal a stale lock (writer died) older than 30s, else skip this frame
@@ -745,32 +794,56 @@ tokens_update() {   # $1=transcript_path $2=sid $3=now — detached worker: gate
             return 0
         fi
     fi
-    local msig mz mt sig sz st
-    msig=$(stat -f '%z %m' "$tp" 2>/dev/null); mz=${msig%% *}; mt=${msig##* }; mz=${mz:-0}; mt=${mt:-0}
+    # One stat for the main transcript and the Workflow snapshot directory: a line per operand that exists, in operand order,
+    # so the first line is the transcript's whenever it is a file, and a second line (or, without the transcript, the only
+    # one) is the directory's. A missing directory prints nothing and reads as mtime 0.
+    local msig mz=0 mt=0 wm=0 l sig sz st
+    msig=$(stat -f '%z %m' "$tp" "$sd/workflows" 2>/dev/null)
+    if [ -f "$tp" ]; then
+        l=${msig%%$'\n'*}; mz=${l%% *}; mt=${l##* }
+        case "$msig" in *$'\n'*) l=${msig#*$'\n'}; wm=${l##* } ;; esac
+    elif [ -n "$msig" ]; then
+        wm=${msig##* }
+    fi
+    case "$mz" in ''|*[!0-9]*) mz=0 ;; esac; case "$mt" in ''|*[!0-9]*) mt=0 ;; esac; case "$wm" in ''|*[!0-9]*) wm=0 ;; esac
     sig=$(find "$subdir" -type f -name 'agent-*.jsonl' -exec stat -f '%z %m' {} + 2>/dev/null \
           | awk '{s+=$1; if ($2+0>m+0) m=$2} END{printf "%d %d", s+0, m+0}')   # subagent aggregate: total bytes + latest mtime
     sz=${sig%% *}; st=${sig##* }; sz=${sz:-0}; st=${st:-0}
-    local ctag csid cstok csat cmz cmt csz cst
-    IFS=' ' read -r ctag csid cstok csat cmz cmt csz cst < <(awk -v s="$sid" '$1=="T" && $2==s {print; exit}' "$cache" 2>/dev/null)
-    if [ "$ctag" = "T" ] && [ "$cmz" = "$mz" ] && [ "$cmt" = "$mt" ] && [ "$csz" = "$sz" ] && [ "$cst" = "$st" ]; then
-        rmdir "$lock" 2>/dev/null; return 0          # sources unchanged → keep the cached totals (gate hit)
+    # Gate: a hit needs a twelve-field line (an eight-field line written before the agent counts existed is a miss, so it is
+    # rewritten with them) whose signature, the snapshot directory's mtime included, matches the files right now.
+    local ctag csid cstok csat cmz cmt csz cst ctop cgone creu cwm cmore
+    IFS=' ' read -r ctag csid cstok csat cmz cmt csz cst ctop cgone creu cwm cmore \
+        < <(awk -v s="$sid" '$1=="T" && $2==s {print; exit}' "$cache" 2>/dev/null)
+    if [ "$ctag" = "T" ] && [ -n "$cwm" ] && [ -z "$cmore" ] && [ "$cmz" = "$mz" ] && [ "$cmt" = "$mt" ] \
+       && [ "$csz" = "$sz" ] && [ "$cst" = "$st" ] && [ "$cwm" = "$wm" ]; then
+        rmdir "$lock" 2>/dev/null; return 0          # sources unchanged → keep the cached totals and counts (gate hit)
     fi
-    local stok satok=0
-    stok=$(_sum_inout < "$tp"); case "$stok" in ''|*[!0-9]*) stok=0 ;; esac
+    local msum stok satok=0 reused top=0 gone=0 f r
+    msum=$(_sum_main < "$tp"); stok=${msum%% *}; reused=${msum##* }
+    case "$stok" in ''|*[!0-9]*) stok=0 ;; esac; case "$reused" in ''|*[!0-9]*) reused=0 ;; esac
     if [ -d "$subdir" ]; then
         satok=$(find "$subdir" -type f -name 'agent-*.jsonl' -exec cat {} + 2>/dev/null | _sum_inout)
         case "$satok" in ''|*[!0-9]*) satok=0 ;; esac
+        # Agent counts with globs and tests only: no process added to the recompute. An unmatched glob stays literal and
+        # fails -f, and a directory named like a transcript is not a regular file either.
+        for f in "$subdir"/agent-*.jsonl; do [ -f "$f" ] && top=$((top + 1)); done
+        for f in "$subdir"/workflows/*/agent-*.jsonl; do
+            [ -f "$f" ] || continue
+            r=${f%/*}; r=${r##*/}
+            [ -f "$subdir/${f##*/}" ] || [ ! -f "$sd/workflows/$r.json" ] || gone=$((gone + 1))
+        done
     fi
     # Rewrite: drop this sid's old line AND prune any session whose main_mtime (field 6) is older than RL_REG_TTL (a dead
-    # session — its transcript hasn't been touched in that long), then append the fresh line. awk's $2==sid is an exact
-    # compare (no regex), so unlike the old grep -v it can't over-delete on an odd sid. Atomic mv tolerates concurrent sessions.
+    # session: its transcript hasn't been touched in that long), then append the fresh line. Only T lines of eight or twelve
+    # fields are pruned; any other line is kept verbatim. awk's $2==sid is an exact compare (no regex), so unlike the old
+    # grep -v it can't over-delete on an odd sid. Atomic mv tolerates concurrent sessions.
     local tmp="$TOKENS_CACHE.$$" cut=$(( nowsec - ${RL_REG_TTL:-604800} ))
     { awk -v sid="$sid" -v cut="$cut" '
           $1=="T" && $2==sid { next }
-          $1=="T" && NF==8 && $6 ~ /^[0-9]+$/ && ($6+0) < cut { next }
+          $1=="T" && (NF==8 || NF==12) && $6 ~ /^[0-9]+$/ && ($6+0) < cut { next }
           { print }
       ' "$cache" 2>/dev/null
-      printf 'T %s %s %s %s %s %s %s\n' "$sid" "$stok" "$satok" "$mz" "$mt" "$sz" "$st"
+      printf 'T %s %s %s %s %s %s %s %s %s %s %s\n' "$sid" "$stok" "$satok" "$mz" "$mt" "$sz" "$st" "$top" "$gone" "$reused" "$wm"
     } > "$tmp" 2>/dev/null && mv -f "$tmp" "$cache" 2>/dev/null
     rmdir "$lock" 2>/dev/null
 }
@@ -900,7 +973,9 @@ peer_ref_update() {   # $1=claude pid $2=now (Unix seconds, for the age prune) �
 # what keeps shell arithmetic base ten without a 10# prefix: "08" would be an invalid octal number (an error on stderr)
 # and "010" would read as 8. The writer only produces canonical numbers, so no legitimate file is refused.
 # Everything else (no file, stale, future-dated, malformed, a link, the wrong kind of object, a non-UUID session id) is
-# ABSENT: no summary line, nothing on stderr, and the session line byte-identical to a frame without the capability.
+# ABSENT: every class is left empty (build_sub_line counts it as 0) and nothing reaches stderr. The summary line is then
+# built from this session's agent counts in the token cache alone (read_tokens), exactly as without the file, and is not
+# printed when those are 0 too, which leaves the session line's output byte-identical to a frame without the capability.
 SUB_DIR="$HOME/.claude/sl-subagents"
 # Staleness bounds, against this frame's own clock ($now from parse_input). Check SUB_STALE after a Claude Code upgrade:
 SUB_STALE=20   # it rests on the subagent command's tick (2.1.287: every 5 s, single-flight, 5000 ms timeout), one write per
