@@ -21,10 +21,8 @@
 <text x="719.7" y="66" fill="#5e5854" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="8.4" lengthAdjust="spacingAndGlyphs">│</text>
 <text x="736.5" y="66" fill="#8a827c" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="50.6" lengthAdjust="spacingAndGlyphs">45m25s</text>
 <text x="795.6" y="66" fill="#8a827c" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="33.7" lengthAdjust="spacingAndGlyphs">(3m)</text>
-<text x="922.0" y="66" fill="#ded6ca" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="42.1" lengthAdjust="spacingAndGlyphs">main*</text>
-<text x="972.6" y="66" fill="#9ece6a" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="25.3" lengthAdjust="spacingAndGlyphs">+68</text>
-<text x="997.9" y="66" fill="#5e5854" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="8.4" lengthAdjust="spacingAndGlyphs">/</text>
-<text x="1006.3" y="66" fill="#db4b4b" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="25.3" lengthAdjust="spacingAndGlyphs">-14</text>
-<text x="1040.0" y="66" fill="#5e5854" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="8.4" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="1056.9" y="66" fill="#8a827c" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="109.6" lengthAdjust="spacingAndGlyphs">auth-refactor</text>
+<text x="1056.9" y="66" fill="#ded6ca" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="42.1" lengthAdjust="spacingAndGlyphs">main*</text>
+<text x="1107.5" y="66" fill="#9ece6a" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="25.3" lengthAdjust="spacingAndGlyphs">+68</text>
+<text x="1132.8" y="66" fill="#5e5854" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="8.4" lengthAdjust="spacingAndGlyphs">/</text>
+<text x="1141.2" y="66" fill="#db4b4b" font-family='"SF Mono","Cascadia Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace' font-size="14" xml:space="preserve" textLength="25.3" lengthAdjust="spacingAndGlyphs">-14</text>
 </svg>

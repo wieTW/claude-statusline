@@ -73,7 +73,7 @@ Optional tools, each degrading gracefully if missing: **`git`** (no git segment)
 ## Reading the line
 
 A healthy frame — every example in the table below is taken from it, character for character. The one exception is the
-peer reference: it is different in every session, so no capture can show yours.
+worktree, which this frame is not in.
 
 ![A healthy session: project path, model, context bar, token count, both rate-limit countdowns, compute time, and git — one colored line](assets/hero.svg)
 
@@ -88,8 +88,7 @@ peer reference: it is different in every session, so no capture can show yours.
 | **7d quota** | `5D6H 72%` | The same, for the weekly limit |
 | **Time** | `23H19m (3m)` | How long this session has been open (wall clock, idle included); `(3m)` = time since Claude or any of its subagents last did work — its color says whether the prompt cache is still warm (see below) |
 | **Git** | `main* +68/-14` | Branch, `*` if dirty, diffstat — pinned to the right edge |
-| **Peer ref** | `[7921c3]` | The same six characters Claude Code's own agent list shows in brackets for this session. Read them out and whoever is driving another session can point at this exact pane — nothing else on the line is shared with that list. It sits at the front of the name segment and is never cut in half: on a narrow terminal the name is shortened first, and if even the six characters will not fit the whole segment goes rather than half a reference. On a Claude Code build that keeps no session registry, and on a session's very first frame, there is no reference to show and the segment is the name alone, exactly as before. When the name itself already contains this session's own reference in brackets (a hook can name the session `claude-76 [7921c3] Fix the login flow`, and Claude Code then shows that name on the prompt box border), the whole reference-and-name segment is left off, so the line does not print the same text twice; any other name, including one carrying a different session's reference, renders as before |
-| **Name** | `auth-refactor` | Worktree / session name, when set (sessions: `/rename`), after the peer reference in the same segment; left off together with the reference when the name already contains this session's own `[7921c3]` |
+| **Worktree** | `[wt:feature]` | The git worktree Claude Code is running in, when it is in one. The session name and its six-character reference are not repeated here: Claude Code already draws them on the prompt box border |
 
 ### How the context % is computed
 
