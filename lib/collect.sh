@@ -3,7 +3,8 @@
 # collect.sh — input collection: stdin JSON parsing + theme / width / git / effort collected concurrently in the background
 #
 # READS : stdin (statusline JSON), $HOME/.claude.json, $HOME/.claude/settings.json, transcript,
-#         its session directory (subagents/**/agent-*.jsonl, workflows/<runId>.json; detached token recompute only),
+#         its session directory (subagents/**/agent-*.jsonl, workflows/<runId>.json; detached token recompute only,
+#         except the mtimes of subagents/*.jsonl and subagents/workflows/*/agent-*.jsonl that parse_input stats for act_epoch),
 #         $HOME/.claude/sessions/<claude pid>.json (Claude Code's own per-session registry record — untrusted input),
 #         the claude process's argument list (`ps -o args=` of $PPID, effort-mode fallback only),
 #         $HOME/.claude/sl-subagents/<session_id> (subagent counts written by subagent-status-line.sh, untrusted input)
@@ -100,7 +101,7 @@ parse_input() {
         IFS= read -r transcript_path   # 14 transcript_path
         IFS= read -r exceeds_200k      # 15 exceeds_200k (upstream over-200k cost/cache cliff indicator)
         IFS= read -r dur_ms            # 16 dur_ms (cost.total_duration_ms — session wall-clock since start, ms)
-        IFS= read -r api_ms            # 17 api_ms (cost.total_api_duration_ms — cumulative API-wait/"thinking" time, ms; excl. idle + local tools)
+        IFS= read -r api_ms            # 17 api_ms (cost.total_api_duration_ms — API time summed over main + subagents + Workflow workers, ms; rate-limit sync only, never displayed)
         IFS= read -r now               # 18 now
         IFS= read -r ctx_in_tok        # 19 ctx_in_tok   (context_window.current_usage.input_tokens)
         IFS= read -r ctx_cc_tok        # 20 ctx_cc_tok   (context_window.current_usage.cache_creation_input_tokens)
@@ -128,7 +129,7 @@ parse_input() {
           (if .context_window.exceeds_200k_tokens == null then ""            # 15 exceeds_200k (over-200k cost/cache cliff flag; "" when absent)
              else .context_window.exceeds_200k_tokens end),
           .cost.total_duration_ms // "",                                     # 16 dur_ms (session wall-clock since start, ms)
-          .cost.total_api_duration_ms // "",                                 # 17 api_ms (cumulative API-wait/"thinking" ms; excl. idle + local tools)
+          .cost.total_api_duration_ms // "",                                 # 17 api_ms (API ms summed over main + subagents; rate-sync counter only)
           (now | floor),                                                     # 18 now
           # 19-23: the raw usage counters behind the "Context low (N% remaining)" warning CC prints for itself. They feed
           # ctx_aligned_pct in render.sh (T = 19+20+21+22, P = 23 - CTX_RESERVE); absent on older CC builds → "" → fallback.
@@ -147,14 +148,26 @@ parse_input() {
     # downstream reader already treats empty as a graceful no-op.
     case "$session_id" in ''|*[!0-9A-Za-z_-]*) session_id="" ;; esac
     case "$transcript_path" in *..*) transcript_path="" ;; esac
-    # act_epoch: the turn's last-activity time = the transcript file's mtime. The transcript is appended on every
-    # request during a turn and frozen while idle, so its mtime tracks the last request (≈ turn end ≈ the last
-    # prompt-cache refresh). render.sh's build_left anchors the (Δ) idle delta on this; empty when the transcript is
-    # unavailable → render falls back to lm_epoch (prompt submit), preserving pre-change behavior. BSD stat (macOS).
+    # act_epoch: the session's last-activity time = the newest mtime among its transcripts. Each transcript is appended
+    # on every request and frozen while idle, so the newest mtime tracks the last request (≈ the last prompt-cache
+    # refresh). Subagents write <transcript without .jsonl>/subagents/*.jsonl and Workflow workers write
+    # subagents/workflows/<run>/agent-*.jsonl; neither touches the main transcript, so anchoring on it alone let (Δ) grow
+    # while agents were working. Still ONE stat process: two fixed-depth globs (no find, no recursion), added only when
+    # subagents/ exists, so a session without agents runs exactly the old single-operand stat. An unmatched glob stays
+    # literal and stat's error for it goes to /dev/null. render.sh's build_left anchors the (Δ) idle delta on this;
+    # empty when the transcript is unavailable → render falls back to lm_epoch (prompt submit). BSD stat (macOS).
     act_epoch=""
     if [ -n "$transcript_path" ] && [ -f "$transcript_path" ]; then
-        act_epoch=$(stat -f %m "$transcript_path" 2>/dev/null)
-        case "$act_epoch" in ''|*[!0-9]*) act_epoch="" ;; esac
+        local _asd="${transcript_path%.jsonl}/subagents" _amt _ae
+        if [ -d "$_asd" ]; then
+            _amt=$(stat -f %m "$transcript_path" "$_asd"/*.jsonl "$_asd"/workflows/*/agent-*.jsonl 2>/dev/null)
+        else
+            _amt=$(stat -f %m "$transcript_path" 2>/dev/null)
+        fi
+        for _ae in $_amt; do
+            case "$_ae" in ''|*[!0-9]*) continue ;; esac
+            if [ -z "$act_epoch" ] || [ "$_ae" -gt "$act_epoch" ]; then act_epoch=$_ae; fi
+        done
     fi
 }
 
