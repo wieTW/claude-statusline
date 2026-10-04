@@ -43,6 +43,15 @@ pin_base() {  # $1=commit $2=override directory ("" = none) $3=destination → r
 # left the session line and the recompute's processes as they were.
 SUBBASE_REV=df20a38
 SUBBASE_OK=no; pin_base "$SUBBASE_REV" "${SL_BASE_DIR:-}" "$WORK/base" && SUBBASE_OK=yes
+# The build before change omit-session-segment-when-name-has-own-ref ("the own-reference base"), for the OWN checks its spec
+# states against that build: byte-identity of every frame the rule leaves alone, the layout of an omitted frame, the external
+# commands a frame starts and the build_right time bound. A second pin on purpose: SUBBASE_REV above stays where it is,
+# because its checks are stated against that older build. Pinned at the commit below, or SL_OWNBASE_DIR when that is set,
+# copied to $WORK/ownbase; OWN-0 fails when the copy is missing. Like SUBBASE_REV it is re-pinned only on purpose: a later
+# change that legitimately alters a frame moves it to that change's own base commit, after checking that the OWN-1 and OWN-2
+# omission cases, which do not use the pin, still pass.
+OWNBASE_REV=954d93b
+OWNBASE_OK=no; pin_base "$OWNBASE_REV" "${SL_OWNBASE_DIR:-}" "$WORK/ownbase" && OWNBASE_OK=yes
 
 # Pull EDGE_PAD / JGAP from the script so the asserts track the real config instead of hardcoding 3 / 2.
 EDGE_PAD=$(sed -n 's/^EDGE_PAD=\([0-9][0-9]*\).*/\1/p' "$SL/statusline-command.sh"); EDGE_PAD=${EDGE_PAD:-3}
@@ -4110,6 +4119,265 @@ rm -f "$WORK/jqcount"
 
 rm -rf "$PEERSESS" "$PEERCACHE" "$WORK/peerfake"   # leave no record behind: a later frame's $PPID could collide with a pid used here
 [ "$pbad" -eq 0 ] && echo "  PEER fixed vector, cold first frame, empty name, six silent failure modes, hostile records, all-or-nothing truncation, private cache + re-derivation, pid guard, negative caching, symlink and wrong-shape refusal OK" || fail=1
+
+# OWN (change omit-session-segment-when-name-has-own-ref) A hook may set the session name to "<messaging name> [<ref>] <title>",
+# which Claude Code also draws on the prompt box border. When the name already carries THIS session's own bracketed reference,
+# build_right omits the whole "[<ref>] <name>" segment; every other frame stays the base build's, byte for byte. Every frame goes
+# through peerwrap.sh (the PEER harness) so the claude pid, the registry record and the warm cache are under test control, in a
+# HOME of its own, and the comparisons are against the pinned build before this change ($WORK/ownbase, OWNBASE_REV).
+echo "── OWN. OWN-REFERENCE OMISSION: a name carrying [<own ref>] drops the session segment; every other frame is the base build's, byte for byte"
+ownbad=0
+# OWN-0 the pinned base build must be there, or every comparison below would compare the new build with nothing.
+[ "$OWNBASE_OK" = yes ] \
+  || { echo "  ★ FAIL OWN-0 the own-reference base build is missing (git archive $OWNBASE_REV failed and SL_OWNBASE_DIR is unset)"; ownbad=1; }
+OWNREF=$PEERREF                        # the fixed vector: good.json's messagingSocketPath derives 7921c3 (PEER asserts it)
+OWNHOOK="claude-76 [$OWNREF] Subagents lifecycle and SendMessage gap"
+OWNOTHER="claude-76 [e9bdba] Subagents lifecycle and SendMessage gap"
+OWNH="$WORK/ownhome"; mkdir -p "$OWNH/.claude"
+# Hermetic repository named "repo" whose tracked change renders "main* +12/-3", and a directory "notes" outside any repository.
+OWNREPO="$WORK/own/repo"; OWNNOTES="$WORK/own/notes"; mkdir -p "$OWNREPO" "$OWNNOTES"
+owngit() { git -C "$OWNREPO" -c user.name=sl-test -c user.email=sl-test@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+owngit init -q >/dev/null 2>&1; owngit symbolic-ref HEAD refs/heads/main
+seq 1 20 > "$OWNREPO/list.txt"; owngit add list.txt; owngit commit -q --no-verify -m base >/dev/null 2>&1
+{ seq 4 20; seq 101 112; } > "$OWNREPO/list.txt"      # three lines removed, twelve added
+ownjson() {  # $1=cwd $2=session_name $3=worktree name ("" = none) → frame JSON with no rate limits, transcript or last-msg (time-invariant)
+  jq -cn --arg cwd "$1" --arg sn "$2" --arg wt "$3" '
+    { workspace:{current_dir:$cwd, project_dir:$cwd}, model:{display_name:"Opus 4.8 (1M context)"},
+      context_window:{used_percentage:6}, session_id:"own-selftest", session_name:$sn }
+    + (if $wt == "" then {} else {worktree:{name:$wt}} end)'
+}
+ownwrap() {  # $1=build root $2=registry payload|"-" $3=COLUMNS list $4=json $5=output prefix [$6=HOME, default $OWNH] → frames
+             # $5.c<COLUMNS> (+ $5.f1, the cold first frame, when a record is planted); no check, safe to run in the background
+  local warm=1; [ "$2" = "-" ] && warm=0
+  bash "$WORK/peerwrap.sh" "$1" "${6:-$OWNH}" "$2" "$3" "$4" "$warm" "$5"
+}
+ownwarm() {  # $1=output prefix $2=HOME → the reference was cached BEFORE the frames under test and is still 7921c3. peerwrap's
+             # settle gives up silently after 2 s, so without this a slow derivation job would read as a render difference.
+  [ -s "$1.ino1" ] && [ "$(cat "$2/.claude/sl-peer-ref/$(cat "$1.pid" 2>/dev/null)" 2>/dev/null)" = "$OWNREF" ] \
+    || { echo "  ★ FAIL OWN harness: [$OWNREF] was not cached before the frames of ${1##*/} (derivation job too slow), so they test nothing"; ownbad=1; }
+}
+ownrun() {  # ownwrap's arguments; with a record planted, also checks the warm cache
+  ownwrap "$@"
+  [ "$2" = "-" ] || ownwarm "$5" "${6:-$OWNH}"
+}
+ownframe() {  # $1=frame file $2=COLUMNS $3=label → one line within the drawable width, empty stderr, exit status 0
+  [ "$(grep -c '' "$1")" = 1 ] || { echo "  ★ FAIL $3: $(grep -c '' "$1") lines, want 1"; ownbad=1; }
+  [ "$(vw < "$1")" -le $(( $2 - EDGE_PAD )) ] || { echo "  ★ FAIL $3: width $(vw < "$1") exceeds the drawable $(( $2 - EDGE_PAD ))"; ownbad=1; }
+  [ ! -s "$1.err" ] || { echo "  ★ FAIL $3: stderr [$(cat "$1.err")]"; ownbad=1; }
+  [ "$(cat "$1.rc" 2>/dev/null)" = 0 ] || { echo "  ★ FAIL $3: exit status $(cat "$1.rc" 2>/dev/null)"; ownbad=1; }
+}
+git -C "$OWNNOTES" rev-parse --git-dir >/dev/null 2>&1 && { echo "  ★ FAIL OWN-0 [$OWNNOTES] sits inside a git repository"; ownbad=1; }
+
+# OWN-1 the omission. The name carries the frame's own [7921c3] (hook name with a title, before any title, the reference alone):
+# the right half is exactly the git segment, no [7921c3] anywhere and no separator left behind. A worktree segment stays, and with
+# no repository and no worktree the line is the left half alone.
+for own1 in "$OWNHOOK" "claude-76 [$OWNREF]" "[$OWNREF]"; do
+  ownrun "$SL" "$WORK/peerreg/good.json" "200" "$(ownjson "$OWNREPO" "$own1" "")" "$WORK/own1"
+  ownframe "$WORK/own1.c200" 200 "OWN-1 [$own1]"
+  o=$(nocol < "$WORK/own1.c200")
+  case "$o" in *"  main* +12/-3") ;; *) echo "  ★ FAIL OWN-1 [$own1] right half is not exactly [main* +12/-3]: [$o]"; ownbad=1 ;; esac
+  case "$o" in *"[$OWNREF]"*) echo "  ★ FAIL OWN-1 [$own1] [$OWNREF] is still on the line: [$o]"; ownbad=1 ;; esac
+  case "$o" in *" │ "|*" │") echo "  ★ FAIL OWN-1 [$own1] trailing separator: [$o]"; ownbad=1 ;; esac
+done
+ownrun "$SL" "$WORK/peerreg/good.json" "200" "$(ownjson "$OWNREPO" "$OWNHOOK" feature)" "$WORK/own1"
+ownframe "$WORK/own1.c200" 200 "OWN-1 [hook name, worktree feature]"
+o=$(nocol < "$WORK/own1.c200")
+case "$o" in *"  main* +12/-3 │ [wt:feature]") ;; *) echo "  ★ FAIL OWN-1 [hook name, worktree feature] right half is not [main* +12/-3 │ [wt:feature]]: [$o]"; ownbad=1 ;; esac
+case "$o" in *"[$OWNREF]"*) echo "  ★ FAIL OWN-1 [hook name, worktree feature] [$OWNREF] is still on the line: [$o]"; ownbad=1 ;; esac
+ownrun "$SL" "$WORK/peerreg/good.json" "200" "$(ownjson "$OWNNOTES" "$OWNHOOK" "")" "$WORK/own1"
+ownframe "$WORK/own1.c200" 200 "OWN-1 [hook name, no repository]"
+o=$(nocol < "$WORK/own1.c200")
+case "$o" in "notes │ "*" 6%") ;; *) echo "  ★ FAIL OWN-1 [hook name, no repository] the line is not the left half alone: [$o]"; ownbad=1 ;; esac
+case "$o" in *"claude-76"*|*"[$OWNREF]"*) echo "  ★ FAIL OWN-1 [hook name, no repository] part of the session segment is on the line: [$o]"; ownbad=1 ;; esac
+
+# OWN-2 no reference means no omission: a session's first frame has no cache entry yet, so the hook name renders alone exactly as
+# the base build renders it; the next frame, after the derivation job has cached 7921c3, has no session segment.
+ownrun "$SL" "$WORK/peerreg/good.json" "200" "$(ownjson "$OWNREPO" "$OWNHOOK" "")" "$WORK/own2"
+o=$(nocol < "$WORK/own2.f1")
+case "$o" in *"  main* +12/-3 │ $OWNHOOK") ;; *) echo "  ★ FAIL OWN-2 the first frame (no reference yet) does not end with the hook name alone: [$o]"; ownbad=1 ;; esac
+o=$(nocol < "$WORK/own2.c200")
+case "$o" in *"  main* +12/-3") ;; *) echo "  ★ FAIL OWN-2 the second frame (reference cached) still has a session segment: [$o]"; ownbad=1 ;; esac
+case "$o" in *"[$OWNREF]"*) echo "  ★ FAIL OWN-2 the second frame still shows [$OWNREF]: [$o]"; ownbad=1 ;; esac
+
+# OWN-3 byte-identity for every name the rule must leave alone: another session's reference, a case difference, no brackets, a
+# partial reference, empty brackets, a plain name and no name with 7921c3 cached; the hook name, empty brackets and no name with
+# no registry record. Each frame of the new build equals the base build's frame for the same input and cache state at every width
+# below. The 200-column frame must also read as the spec's example row, so a pair of cold frames cannot pass for the wrong reason.
+OWNCOLS="200 120 90 60 44 30"
+ownsame() {  # $1=registry payload|"-" $2=session_name $3=expected end of the 200-column line
+  local c o
+  ownrun "$SL" "$1" "$OWNCOLS" "$(ownjson "$OWNREPO" "$2" "")" "$WORK/own3n"
+  ownrun "$WORK/ownbase" "$1" "$OWNCOLS" "$(ownjson "$OWNREPO" "$2" "")" "$WORK/own3b"
+  for c in $OWNCOLS; do
+    cmp -s "$WORK/own3n.c$c" "$WORK/own3b.c$c" \
+      || { echo "  ★ FAIL OWN-3 [$2] registry ${1##*/} C=$c differs from the base build: new [$(nocol < "$WORK/own3n.c$c")] base [$(nocol < "$WORK/own3b.c$c")]"; ownbad=1; }
+    [ ! -s "$WORK/own3n.c$c.err" ] || { echo "  ★ FAIL OWN-3 [$2] C=$c stderr [$(cat "$WORK/own3n.c$c.err")]"; ownbad=1; }
+  done
+  o=$(nocol < "$WORK/own3n.c200")
+  case "$o" in *"  $3") ;; *) echo "  ★ FAIL OWN-3 [$2] registry ${1##*/} the 200-column line does not end with [$3]: [$o]"; ownbad=1 ;; esac
+}
+if [ "$OWNBASE_OK" = yes ]; then
+  for own3 in "$OWNOTHER" "claude-76 [7921C3] Subagents" "claude-76 7921c3 Subagents" "claude-76 [7921c] draft" "notes [] draft" "my-session"; do
+    ownsame "$WORK/peerreg/good.json" "$own3" "main* +12/-3 │ [$OWNREF] $own3"
+  done
+  ownsame "$WORK/peerreg/good.json" "" "main* +12/-3 │ [$OWNREF]"
+  ownsame - "$OWNHOOK" "main* +12/-3 │ $OWNHOOK"
+  ownsame - "notes [] draft" "main* +12/-3 │ notes [] draft"
+  ownsame - "" "main* +12/-3"
+fi
+
+# OWN-4 layout of an omitted frame: the new build's hook-name frame with 7921c3 cached equals, byte for byte, the base build's frame
+# for the same input with an empty session name and no registry record, at every width from 200 down to 2 and with no usable
+# terminal width (COLUMNS=0), with and without worktree "feature"; then the same through RIGHT_ALIGN=false variant copies of both
+# entry scripts, and outside any repository at the spec's widths. So the unchanged 14-step order is all an omitted frame goes through.
+OWNSWEEP="$(seq 200 -1 2 | tr '\n' ' ')0"
+ownlayout() {  # $1=label $2=new build root $3=base build root $4=cwd $5=worktree name $6=COLUMNS list
+  local c bad="" n=0 first pn pb k=0
+  # The two sweeps are independent (own HOME, own wrapper pid), so they run side by side: a 200-width sweep is ~200 frames each.
+  # The base sweep starts only once the new build's cache is warm (peerwrap writes .ino1 right after its settle), so the
+  # derivation job never competes with a sweep; ownwarm then checks it really was warm.
+  mkdir -p "$OWNH.n/.claude" "$OWNH.b/.claude"; rm -f "$WORK/own4n".* "$WORK/own4b".*
+  ownwrap "$2" "$WORK/peerreg/good.json" "$6" "$(ownjson "$4" "$OWNHOOK" "$5")" "$WORK/own4n" "$OWNH.n" & pn=$!
+  while [ ! -e "$WORK/own4n.ino1" ] && [ "$k" -lt 50 ] && kill -0 "$pn" 2>/dev/null; do sleep 0.1; k=$((k + 1)); done
+  ownwrap "$3" - "$6" "$(ownjson "$4" "" "$5")" "$WORK/own4b" "$OWNH.b" & pb=$!
+  wait "$pn" "$pb"
+  ownwarm "$WORK/own4n" "$OWNH.n"
+  for c in $6; do cmp -s "$WORK/own4n.c$c" "$WORK/own4b.c$c" || { bad="$bad $c"; n=$((n + 1)); }; done
+  first=${bad# }; first=${first%% *}
+  [ "$n" -eq 0 ] || { echo "  ★ FAIL OWN-4 [$1] $n width(s) differ from the base build's empty-name, no-reference frame, e.g. C=$first: new [$(nocol < "$WORK/own4n.c$first")] base [$(nocol < "$WORK/own4b.c$first")]"; ownbad=1; }
+}
+# ownends: $1=label $2=plain line $3=expected left half $4=expected right half ("" = none) → the line is exactly the left half,
+# or the left half, a plain whitespace gap of at least JGAP (no junction) and the right half.
+ownends() {
+  local mid
+  if [ -z "$4" ]; then [ "$2" = "$3" ] && return 0
+  else
+    case "$2" in "$3"*"$4") mid=${2#"$3"}; mid=${mid%"$4"}; [ -z "${mid// /}" ] && [ "${#mid}" -ge "$JGAP" ] && return 0 ;; esac
+  fi
+  echo "  ★ FAIL OWN-4 $1: [$2], want [$3]${4:+ + gap + [$4]}"; ownbad=1
+}
+if [ "$OWNBASE_OK" = yes ]; then
+  ownlayout "worktree feature" "$SL" "$WORK/ownbase" "$OWNREPO" feature "$OWNSWEEP"
+  ownlayout "no worktree" "$SL" "$WORK/ownbase" "$OWNREPO" "" "$OWNSWEEP"
+  # The spec's example widths, by name, on the no-worktree sweep just rendered. 120, 90 and 60 keep the full ctx bar (drawn
+  # with a background colour, so it is asserted on the coloured frame) and the whole git segment.
+  for c in 120 90 60; do
+    o=$(nocol < "$WORK/own4n.c$c")
+    case "$o" in "repo │ Opus 4.8(1M) │ "*" 6%"*) ;; *) echo "  ★ FAIL OWN-4 C=$c path, model and ctx are not whole: [$o]"; ownbad=1 ;; esac
+    grep -q $'\033\\[48;2;' "$WORK/own4n.c$c" || { echo "  ★ FAIL OWN-4 C=$c the ctx bar was compacted: [$o]"; ownbad=1; }
+    ownends "C=$c" "$o" "${o%%" 6%"*} 6%" "main* +12/-3"
+  done
+  ownends "C=44" "$(nocol < "$WORK/own4n.c44")" "repo │ Opus 4.8(1M) │ 6%" "main*"
+  ownends "C=30" "$(nocol < "$WORK/own4n.c30")" "repo │ Opus 4.8(1M) │ 6%" ""
+  ownends "C=20" "$(nocol < "$WORK/own4n.c20")" "repo │ 6%" ""
+  o=$(nocol < "$WORK/own4n.c0")
+  case "$o" in "repo │ "*" │ main* +12/-3") ;; *) echo "  ★ FAIL OWN-4 C=0 the fallback join is not the left half, │ and the git segment: [$o]"; ownbad=1 ;; esac
+  # RIGHT_ALIGN=false: both builds as variant copies; the line is the left half, " │ ", the git and worktree segments, nothing more.
+  for own4 in new base; do
+    rm -rf "$WORK/ownna/$own4"; mkdir -p "$WORK/ownna/$own4/lib"
+    case "$own4" in new) own4src=$SL ;; *) own4src=$WORK/ownbase ;; esac
+    cp "$own4src"/lib/*.sh "$WORK/ownna/$own4/lib/"
+    sed 's/^RIGHT_ALIGN=true/RIGHT_ALIGN=false/' "$own4src/statusline-command.sh" > "$WORK/ownna/$own4/statusline-command.sh"
+    grep -q '^RIGHT_ALIGN=false' "$WORK/ownna/$own4/statusline-command.sh" || { echo "  ★ FAIL OWN-4 the $own4 RIGHT_ALIGN=false variant was not made"; ownbad=1; }
+  done
+  ownlayout "RIGHT_ALIGN=false, worktree feature" "$WORK/ownna/new" "$WORK/ownna/base" "$OWNREPO" feature "200 44"
+  case "$(nocol < "$WORK/own4n.c200")" in "repo │ "*" │ main* +12/-3 │ [wt:feature]") ;;
+    *) echo "  ★ FAIL OWN-4 RIGHT_ALIGN=false with worktree: [$(nocol < "$WORK/own4n.c200")]"; ownbad=1 ;; esac
+  ownlayout "RIGHT_ALIGN=false, no worktree" "$WORK/ownna/new" "$WORK/ownna/base" "$OWNREPO" "" "200 44"
+  case "$(nocol < "$WORK/own4n.c200")" in "repo │ "*" │ main* +12/-3") ;;
+    *) echo "  ★ FAIL OWN-4 RIGHT_ALIGN=false without worktree: [$(nocol < "$WORK/own4n.c200")]"; ownbad=1 ;; esac
+  # Nothing left in the right half: outside any repository, with no worktree, at the spec's widths.
+  ownlayout "no repository" "$SL" "$WORK/ownbase" "$OWNNOTES" "" "200 20 12"
+fi
+
+# OWN-5 cost. (a) The SUB6 shims log every external command one frame starts, detached jobs included; the hook-name frame and the
+# other-reference frame at 200 columns start the same commands, in count, as the base build's. ownshim.sh is the peerwrap.sh pid
+# technique cut down to one traced frame: plant the record, warm the cache with an untraced frame, then trace one frame. It is a
+# wrapper of its own because the trace needs what a peerwrap sweep has no use for: an untraced warm frame and every detached job
+# of the traced frame waited out before the log is read. Each trace renders a private copy of the build, so "its jobs are done"
+# is a pgrep on a path nothing else on the machine runs; a wait that runs out leaves a marker and fails the case.
+cat > "$WORK/ownshim.sh" <<'OS'
+#!/bin/bash
+# $1=build root (a private copy) $2=HOME $3=registry payload $4=statusline JSON $5=shim dir $6=log file
+# → $6 (the trace), $6.out (the traced frame), and $6.cold / $6.busy when the cache never warmed / the jobs never finished
+sl=$1; home=$2; payload=$3; json=$4; shim=$5; log=$6
+reg="$home/.claude/sessions/$$.json"; cache="$home/.claude/sl-peer-ref/$$"
+rm -rf "$home/.claude/sessions" "$home/.claude/sl-peer-ref"; mkdir -p "$home/.claude/sessions"; cp "$payload" "$reg"
+rm -f "$log.cold" "$log.busy"
+jobs_done() {
+    local n=0
+    while pgrep -f "$sl/statusline-command.sh" >/dev/null 2>&1; do
+        [ "$n" -lt 100 ] || { : > "$log.busy"; return; }
+        sleep 0.1; n=$((n + 1))
+    done
+}
+printf '%s' "$json" | env COLUMNS=200 HOME="$home" bash "$sl/statusline-command.sh" >/dev/null 2>&1
+n=0; while :; do
+    [ -s "$cache" ] && [ ! "$reg" -nt "$cache" ] && break
+    [ "$n" -lt 100 ] || { : > "$log.cold"; break; }
+    sleep 0.1; n=$((n + 1))
+done
+jobs_done
+: > "$log"
+printf '%s' "$json" | env PATH="$shim:$PATH" SUB6LOG="$log" COLUMNS=200 HOME="$home" bash "$sl/statusline-command.sh" > "$log.out" 2>&1
+jobs_done
+OS
+if [ "$OWNBASE_OK" = yes ]; then
+  own5k=0
+  for own5 in "$OWNHOOK" "$OWNOTHER"; do
+    for own5b in new base; do
+      case "$own5b" in new) own5src=$SL ;; *) own5src=$WORK/ownbase ;; esac
+      own5k=$((own5k + 1)); rm -rf "$WORK/own5run.$own5k"; mkdir -p "$WORK/own5run.$own5k"
+      cp -R "$own5src/statusline-command.sh" "$own5src/lib" "$WORK/own5run.$own5k/"
+      bash "$WORK/ownshim.sh" "$WORK/own5run.$own5k" "$OWNH" "$WORK/peerreg/good.json" "$(ownjson "$OWNREPO" "$own5" "")" "$SUB6SHIM" "$WORK/own5.$own5b"
+      [ -s "$WORK/own5.$own5b" ] || { echo "  ★ FAIL OWN-5 [$own5] the shims logged nothing for the $own5b build, so the trace is not running"; ownbad=1; }
+      [ ! -e "$WORK/own5.$own5b.cold" ] || { echo "  ★ FAIL OWN-5 [$own5] harness: the $own5b build's reference was not cached within 10 s"; ownbad=1; }
+      [ ! -e "$WORK/own5.$own5b.busy" ] || { echo "  ★ FAIL OWN-5 [$own5] harness: the $own5b build's detached jobs ran past 10 s, so its trace is incomplete"; ownbad=1; }
+      # warm-cache control: a cold traced frame would show the bare name ("│ claude-76 …") and start a derivation job of its own
+      case "$(nocol < "$WORK/own5.$own5b.out")" in *"│ claude-76"*) echo "  ★ FAIL OWN-5 [$own5] the $own5b traced frame had no cached reference: [$(nocol < "$WORK/own5.$own5b.out")]"; ownbad=1 ;; esac
+    done
+    own5r=$(sub6diff "$WORK/own5.base" "$WORK/own5.new")
+    [ "$own5r" = same ] || { echo "  ★ FAIL OWN-5 [$own5] the frame starts other external commands than the base build's: $own5r"; ownbad=1; }
+  done
+  case "$(nocol < "$WORK/own5.base.out")" in *"[$OWNREF] $OWNOTHER") ;; *) echo "  ★ FAIL OWN-5 the base traced frame is not [$OWNREF] $OWNOTHER: [$(nocol < "$WORK/own5.base.out")]"; ownbad=1 ;; esac
+  # (b) In process: the median of five samples of 1000 build_right calls, a 256-codepoint name that does not contain [7921c3]
+  #     (the longest scan the test can make) and the reference 7921c3; at most 0.05 ms per call above the base build. The two
+  #     builds are sourced in turn inside ONE subshell, so each pair of samples shares the process and the moment. A wall-clock
+  #     bound can still be pushed over by a burst of machine load, so an excess is confirmed by a second, independent
+  #     measurement before it fails; a real regression (a 200-iteration loop measures about +0.7 ms) fails both.
+  printf -v ownlong '%*s' 237 ''; ownlong="claude-76 [e9bdba] ${ownlong// /x}"
+  [ "${#ownlong}" = 256 ] || { echo "  ★ FAIL OWN-5 the long name is ${#ownlong} codepoints, want 256"; ownbad=1; }
+  ownip() {  # → ten lines, "new" and "base" alternating: seconds for 1000 build_right calls (= milliseconds per call)
+    ( export HOME="$OWNH"; _theme=""; STYLE="$SASTYLE"; TIMEFORMAT=%3R; k=0
+      while [ "$k" -lt 5 ]; do
+        for b in "$SL" "$WORK/ownbase"; do
+          . "$b/lib/collect.sh"; . "$b/lib/render.sh"; load_palette
+          peer_ref=$OWNREF; session_name=$ownlong; git_branch=main; git_dirty='*'; git_ins=12; git_del=3; worktree_name=""
+          i=0; { time while [ "$i" -lt 1000 ]; do build_right; i=$((i + 1)); done; } 2>&1
+        done
+        k=$((k + 1))
+      done )
+  }
+  ownmed() {  # stdin=ownip's ten lines → "ok|over <new median> <base median> <difference>", nothing when a sample is not a number
+    python3 -c '
+import sys, statistics
+v = sys.stdin.read().split()
+if len(v) != 10: sys.exit(1)
+try: n = statistics.median(float(x) for x in v[0::2]); o = statistics.median(float(x) for x in v[1::2])
+except ValueError: sys.exit(1)
+print("%s %.4f %.4f %+.4f" % ("ok" if n - o <= 0.05 else "over", n, o, n - o))'
+  }
+  own5v=""; own5m=""; own5o=""; own5d=""
+  for own5try in 1 2; do
+    own5s=$(ownip); read -r own5v own5m own5o own5d <<< "$(printf '%s\n' "$own5s" | ownmed)"
+    [ -n "$own5v" ] || { echo "  ★ FAIL OWN-5(b) the timing produced no usable samples: [$(printf '%s' "$own5s" | tr '\n' ' ')]"; ownbad=1; break; }
+    echo "  NOTE OWN-5(b) build_right, median of 5 x 1000 calls (measurement $own5try): new $own5m ms, base $own5o ms per call ($own5d ms, bound +0.05)"
+    [ "$own5v" = over ] || break
+    [ "$own5try" = 1 ] || { echo "  ★ FAIL OWN-5(b) build_right is $own5d ms per call slower than the base build's in two measurements (bound 0.05): [$(printf '%s' "$own5s" | tr '\n' ' ')]"; ownbad=1; }
+  done
+fi
+
+[ "$ownbad" -eq 0 ] && echo "  OWN omission (with and before a title, reference alone, worktree kept, no repository), cold first frame, byte-identity of ten names at six widths, omitted layout = base empty-name frame at 200..2, 0, RIGHT_ALIGN=false and no repository, same external commands, build_right time bound OK" || fail=1
 
 echo "── EFF. EFFORT MODE: ultracode from attachment records, /effort output and the claude argv fallback; latest event wins; quoted text never counts"
 effbad=0
