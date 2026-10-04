@@ -86,7 +86,7 @@ worktree, which this frame is not in.
 | **Tokens** | `128k ⊂23k` | Session input+output, subagents after `⊂`; cache tokens excluded |
 | **5h quota** | `2H10m 37%` | Resets in 2h10m, 37% left; `↘23m` = projected to run dry *before* the reset |
 | **7d quota** | `5D6H 72%` | The same, for the weekly limit |
-| **Time** | `23H19m (3m)` | How long this session has been open (wall clock, idle included); `(3m)` = time since Claude or any of its subagents last did work — its color says whether the prompt cache is still warm (see below) |
+| **Time** | `23H19m (3m)` | How long this session has been open (wall clock, idle included); `(3m)` = time since the main conversation last did work (subagent work does not count: it does not keep the main prompt cache warm) — its color says whether the prompt cache is still warm (see below) |
 | **Git** | `main* +68/-14` | Branch, `*` if dirty, diffstat — pinned to the right edge |
 | **Worktree** | `[wt:feature]` | The git worktree Claude Code is running in, when it is in one. The session name and its six-character reference are not repeated here: Claude Code already draws them on the prompt box border |
 
@@ -122,7 +122,7 @@ to the `Context low` warning, which is the auto-compact-off basis.
   you're on track to run dry before the reset. Flat or falling usage shows nothing.
 - **No stale quota lies** — Claude Code refreshes rate limits after API round trips, while
   idle terminals retain their last value; this syncs the freshest observation across sessions.
-- **Cache-freshness delta `(3m)`** — time since Claude or any of its subagents last did work, colored by Anthropic's two
+- **Cache-freshness delta `(3m)`** — time since the main conversation last did work (subagents excluded), colored by Anthropic's two
   real prompt-cache TTLs: dim = warm, yellow past ~5 min, red past ~1 h (next prompt pays a
   full cache re-write).
 

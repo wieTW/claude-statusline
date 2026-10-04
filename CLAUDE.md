@@ -431,16 +431,18 @@ elapsed time (8.34h counted over a 6.67h span with 11 parallel subagents) and is
 age (7.84h counted in a 23.3h-old session). `collect.sh` still reads it as the rate-limit sync's
 freshness counter. The primary lands in `dur_str`, so the segment-emit guard, the `(Δ)` logic,
 and the clock-fallback branch are shared. `fmt_dur` itself is untouched. A parenthesized delta
-`(Δ)` — the **idle since the session's last activity** (how long since Claude or any agent last did work), NOT the age
+`(Δ)` — the **idle since the main conversation's last activity** (how long since the main conversation last did work), NOT the age
 since the last prompt — is appended once that idle is ≥60s, and the **delta's colour** signals
 prompt-cache freshness via the two idle tiers (dim < `LASTMSG_WARN` ≤ yellow < `LASTMSG_STALE` ≤ red).
-The idle is anchored on `act_epoch`, written by `collect.sh` as the **newest mtime among the main
-transcript, `<transcript without .jsonl>/subagents/*.jsonl` and `subagents/workflows/*/agent-*.jsonl`**:
-each transcript is appended per request and frozen while idle, so the newest mtime ≈ the last request ≈
-the last cache refresh. Subagent and Workflow worker transcripts never touch the main file, so without
-them `(Δ)` grew yellow then red while agents were working. The lookup is still **one** `stat` process
-over two fixed-depth globs (no `find`, no recursion), and only when `subagents/` exists; a session
-without agents runs the old single-operand stat. This is what makes the colour thresholds line up with the real cache TTL — a long
+The idle is anchored on `act_epoch`, written by `collect.sh` as the **main transcript file's mtime**
+(one single-operand `stat`, behind the `transcript_path` traversal guard): the transcript is appended per
+request and frozen while idle, so its mtime ≈ the last main request ≈ the last refresh of the main
+conversation's prompt cache. Subagent and Workflow worker transcripts (`<transcript without .jsonl>/subagents/*.jsonl`,
+`subagents/workflows/*/agent-*.jsonl`) are **deliberately ignored**: their requests do not refresh the main
+conversation's cache. Measured over ~2800 idle gaps, in gaps >60 min the first main request's cache-hit
+ratio had median 0.065 with agent activity in the gap (32/32 cold even when an agent wrote within 5 min of
+it) vs 0.043 with none, so counting agent writes (as change `time-segment-wall-clock-and-subagent-idle`
+briefly did) painted a cold cache as warm. This is what makes the colour thresholds line up with the real cache TTL — a long
 turn that just finished reads as a small warm delta, not a red one the size of the turn. When the
 transcript is unavailable `act_epoch` is empty and the delta **falls back to `lm_epoch`** (prompt submit),
 reproducing the pre-change behaviour; the clock-fallback label and cross-day prefix below still use
@@ -463,7 +465,7 @@ offset) and the fork is **gated behind the Δ≥60s + clock-fallback branch** so
 no cross-day fix — it is an elapsed span, not a wall clock. A legacy file
 with no numeric epoch tail is shown verbatim when it is the fallback (backward compatible).
 Section `U` covers the clock-fallback tiers, sub-minute hide, legacy format, cross-day prefix, and
-(`U11`-`U14`) the subagent and Workflow worker anchors;
+(`U11`-`U14`) newer subagent and Workflow worker transcripts not moving the anchor;
 section `DUR` covers the session-duration primary, clock replacement, `fmt_dur` boundaries, the
 no-last-msg case, and the no-`cost` fallback; section `API` covers the API counter never being shown
 (`23H19m`, not `7H50m`), an API counter alone giving the clock fallback or no segment, and the
