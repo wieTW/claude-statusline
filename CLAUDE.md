@@ -48,8 +48,10 @@ nearly touch. When the terminal is too narrow, the line degrades through a fixed
 sacrifice order (shrink before drop; path + ctx% never dropped) so it never wraps.
 The session segment leads with a six-hex **peer reference** (`[7921c3] my-session`) — the same value Claude Code's own
 agent listing prints in brackets, so a user reading it aloud names the pane an orchestrating session sees. It is derived
-from CC's per-session registry record and degrades to today's line whenever that is unavailable. See "Session peer
-reference" below.
+from CC's per-session registry record and degrades to today's line whenever that is unavailable. When the session name
+already contains this session's own bracketed reference (a hook-set `claude-76 [7921c3] <title>`, which CC also draws on the
+prompt box border), the whole `[ref] <name>` segment is omitted rather than printed twice; every other name renders as before.
+See "Session peer reference" below.
 The path segment is cmd+clickable **without changing what it displays** (`PATH_CLICK`). It is not a hyperlink:
 CC re-renders the statusline through its own style model and drops OSC 8, so the line cannot carry one. Instead the
 statusline publishes this pane's directory to `~/.claude/sl-cwd/<claude pid>`, and an iTerm2 Smart Selection rule
@@ -99,7 +101,9 @@ agents_gone per file layout, `RU`/`RU2` = reused rules and the agreement with `t
 `EFF` = effort mode (`ultra` detection), `Z`/`Z1`–`Z5` = adaptive-layout 14-step degrade,
 `SA1`–`SA9` = subagent rows + the state file, `SUB1`–`SUB8` = summary line (content, absence, tiers, session line
 unchanged, freshness, cost incl. the recompute's processes, the resumable/gone derivation, the boundary against the base
-build pinned at `SUBBASE_REV` or `SL_BASE_DIR`), `SET` = no settings file ever written. A failure prints `★ FAIL` and the script exits 1. There is **no
+build pinned at `SUBBASE_REV` or `SL_BASE_DIR`), `PEER` = session peer reference, `OWN` = the session segment omitted when
+the name carries this session's own reference (against the base build pinned at `OWNBASE_REV` or `SL_OWNBASE_DIR`),
+`SET` = no settings file ever written. A failure prints `★ FAIL` and the script exits 1. There is **no
 per-test flag**; to isolate a case, read its labeled output or temporarily edit the
 script. The harness is self-locating (`SL=$(cd "$(dirname "$0")/.." …)`) and uses a
 fresh `mktemp` work dir + fake `$HOME`, so it survives directory renames and tmp clears.
@@ -413,6 +417,21 @@ reference does not read as damaged, it reads as a DIFFERENT session. Section `PE
 empty-name segment, the five silent failure modes byte-for-byte, hostile records, a 44-width all-or-nothing truncation
 sweep, the pid guard, the negative-cache marker, and the private cache with its re-derivation; the `PEER-10` and `PEER-11`
 cases within it cover the symlink and wrong-shape refusals, on the reading side and on the writing side separately.
+
+**Own-reference omission** (`build_right`). A hook may name the session `<messaging name> [<ref>] <title>`, and CC draws that
+name on the prompt box border, so printing `[7921c3] claude-76 [7921c3] <title>` at the right edge would spend ~60 cells on
+text the border already shows and push other segments down the sacrifice order. When `peer_ref` is non-empty and the
+sanitized `session_name` contains the exact, case-sensitive token `[<peer_ref>]`, `build_right` appends no session segment
+at all, so the ` │ ` before it goes too; the git and worktree segments render as they always do (`[wt:NAME]` is not part of
+this segment, and the name does not carry it). The token is quoted in the `[[ == ]]` pattern because, unquoted, `[7921c3]`
+is a bracket expression matching any one of `7 9 2 1 c 3`. Every other name renders byte-identically to the build before
+the rule: another session's reference (or this pane's before a resume), a different case, no brackets, a partial or empty
+reference, and every frame with no reference, so a session's first frame still shows the hook name once. The test is one
+builtin pattern match on values the frame already holds, and the omitted frame lays out exactly like the base build's
+frame with an empty name and no reference, so `degrade_layout`, `render_line` and `_right_trunc_floor` are unchanged.
+Section `OWN` covers it against the pinned base build (`OWNBASE_REV`): the omission cases, the first two frames, byte-identity
+of the names above at six widths, the layout at every width from 200 to 2, the external commands a frame starts, and the
+`build_right` time bound.
 
 ### Context meter (`build_left`, ctx segment)
 
