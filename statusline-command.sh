@@ -4,10 +4,10 @@
 # it for a session that has counted agents: running ones from this session's subagent state while it is fresh, finished ones
 # (resumable / gone) from the token cache, so the line stays after every agent has finished (see SUB_LINE_POS, read_sub_state
 # and read_tokens in lib/collect.sh, build_sub_line in lib/render.sh).
-# Left: path + resource state (model / ctx / quota) + last-message time; right: git / session, right-aligned to the terminal edge.
+# Left: path + resource state (model / ctx / quota) + last-message time; right: git / worktree, right-aligned to the terminal edge.
 # A │ separator sits at the left/right junction (reads as " │ ", matching in-segment separators); when the line doesn't fit,
-# the left part is kept whole and the name is truncated with … on the right — never overflows and gets hard-cut by the
-# terminal (the vanishing-name bug is fixed).
+# segments degrade through a fixed sacrifice order and the right part is truncated with … — never overflows and gets hard-cut
+# by the terminal.
 #
 # The entry point holds only config and the main flow; the implementation is split into two modules (collect vs render):
 #   lib/collect.sh  stdin JSON parsing + theme / width / git / effort collected concurrently in the background
@@ -91,12 +91,6 @@ start_tokens_job   # fire-and-forget: detached, gated token re-sum updates the c
 $PATH_CLICK && start_cwdmap_job "$PPID"   # fire-and-forget: publish claude-pid → cwd for the terminal-side folder opener.
                    # $PPID must be read HERE, in the main shell: it is the claude process that owns this pane's tty, and a
                    # subshell's own $PPID is not it. CC's children have no controlling terminal, so the tty cannot be read on this side.
-read_peer_ref "$PPID"   # this session's six-hex peer reference (the value Claude Code's own agent listing shows in brackets).
-                   # Same $PPID, read in the main shell, for the same reason as the line above. Steady state is two file tests and a
-                   # builtin read; when the cache is cold or the registry record is newer than it, this fires a detached derivation
-                   # job for the NEXT frame. A cold frame renders without a reference; a stale one keeps the cached reference only
-                   # when the record still names the socket it was hashed from, since Claude Code rewrites the record on every
-                   # status change (see read_peer_ref and peer_ref_keep in lib/collect.sh).
 reconcile_start    # cross-session rate-limit sync as a background FD job — its serialized cache read+awk+mv overlaps the git stage below
 collect_status     # git×3 + effort scan collected concurrently, blocking until the slowest job finishes
 read_theme         # the theme/width jobs are long done by now (covered by the two steps above), zero wait

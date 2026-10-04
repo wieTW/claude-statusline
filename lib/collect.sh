@@ -5,7 +5,6 @@
 # READS : stdin (statusline JSON), $HOME/.claude.json, $HOME/.claude/settings.json, transcript,
 #         its session directory (subagents/**/agent-*.jsonl, workflows/<runId>.json; detached token recompute only,
 #         except the mtimes of subagents/*.jsonl and subagents/workflows/*/agent-*.jsonl that parse_input stats for act_epoch),
-#         $HOME/.claude/sessions/<claude pid>.json (Claude Code's own per-session registry record — untrusted input),
 #         the claude process's argument list (`ps -o args=` of $PPID, effort-mode fallback only),
 #         $HOME/.claude/sl-subagents/<session_id> (subagent counts written by subagent-status-line.sh, untrusted input)
 # WRITES: cwd project_dir model session_name used_pct worktree_name effort thinking
@@ -13,7 +12,7 @@
 #         git_branch git_dirty git_ins git_del effort_mode _theme term_cols
 #         ctx_in_tok ctx_cc_tok ctx_cr_tok ctx_out_tok ctx_win_size
 #         session_tokens subagent_tokens agents_top agents_gone agents_reused burn_tte
-#         quota_label quota_pct quota_sev quota_at peer_ref
+#         quota_label quota_pct quota_sev quota_at
 #         sub_fail sub_kill sub_paus sub_run sub_idle sub_pend sub_done
 #
 # Sync model: background jobs run via process substitution opening an FD; a read blocks until that job hits EOF, which is the
@@ -861,171 +860,11 @@ tokens_update() {   # $1=transcript_path $2=sid $3=now — detached worker: gate
     rmdir "$lock" 2>/dev/null
 }
 
-# The six-hex peer reference Claude Code's own agent listing shows in brackets after a session ("macos-54 [7921c3]"). Showing it on
-# the line is what lets a user read one token aloud and have an orchestrating session name the same pane; nothing else on the line
-# is shared with that listing. It is derived from the per-session registry record Claude Code writes at startup and rewrites on
-# every status change (~/.claude/sessions/<claude pid>.json) as sha256("session:" + .messagingSocketPath) truncated to 6 lowercase
-# hex, verified against every live session on this machine, fixed vector session:/tmp/cc-socks/88429.sock -> 7921c3.
-# Two properties shape the code below.
-#  * COST. Deriving it costs jq 3.6ms + shasum 10.5ms on a 26ms frame, and the value is constant for the life of the claude
-#    process, so derivation happens once in a detached job and the frame only reads a per-pid cache with shell builtins (the
-#    start_tokens_job posture). One file per pid, like the PATH_CLICK map: no read-modify-write, so concurrent panes need no lock.
-#  * TRUST. The record is written by another program in a format that is not public, so it is untrusted input — and unlike the
-#    other three external sources this one is not made safe by FILTERING. It is made safe by the output whitelist: the only value
-#    this path can put on the line is a digest matching ^[0-9a-f]{6}$, so no byte of that file can be displayed even if the file
-#    is hostile. Every failure is silent and indistinguishable: no reference, today's line, nothing on stderr, exit code unchanged.
-#    A failed derivation is cached too, as a single "-" entry, so a record that can never yield a reference is resolved once
-#    instead of re-forking a doomed job every frame; only six-hex values are ever displayed, so that marker cannot reach the line.
-PEER_REG_DIR="$HOME/.claude/sessions"
-PEER_REF_DIR="$HOME/.claude/sl-peer-ref"
-PEER_REG_MAX=8192   # bytes of the registry record a stale frame reads to prove the socket unchanged (~13x the largest live record)
-PEER_SOCK_RE=$'"messagingSocketPath"[ \t\n\r]*:[ \t\n\r]*"([^"]*)"'   # the key, JSON whitespace, a colon, the string value
-peer_ref=""      # "" = no reference available; any other value has passed the ^[0-9a-f]{6}$ whitelist
-
-# Foreground: the whole per-frame cost of this feature. Steady state = two file tests, one builtin read and one glob, zero forks.
-# A Claude Code build that writes no registry costs exactly one file test and starts no job (spec "no registry, no background job").
-# The cache is derived data, never authority: a registry record NEWER than the cache entry always starts a re-derivation. Newer does
-# not mean another session, though: Claude Code rewrites the record on every busy/idle switch (2.1.289: only updatedAt and
-# statusUpdatedAt change), so the socket string decides. The entry records on line 2 the socket its reference was hashed from, and
-# when the newer record provably names that same string the frame keeps showing the reference (peer_ref_keep) while the job
-# refreshes the entry. Any other newer record (another socket, a one-line entry, a record the builtin test cannot prove) renders
-# with no reference until the job lands: showing another session's reference would be a confidently wrong answer, which is the
-# one outcome worse than showing none. Stale-frame cost of that test: builtins only, at most two lines of the entry and
-# PEER_REG_MAX bytes of the record, measured +0.17 ms per call with a 634-byte record and +0.31 ms with an 8100-byte one (bound
-# 1 ms, test KEEP-9); a frame whose entry is current never reads the record.
-read_peer_ref() {   # $1=claude pid (the caller passes $PPID from the main shell — a subshell's $PPID is not it)
-    peer_ref=""
-    case "$1" in ''|*[!0-9]*) return 0 ;; esac              # shape gate, zero fork (same posture as sid_persistable)
-    local reg="$PEER_REG_DIR/$1.json" cache="$PEER_REF_DIR/$1" v
-    [ -f "$reg" ] || return 0
-    # The cache path must be exactly what we put there: a real directory holding real files. Two different problems share this
-    # gate. A SYMLINK was not put there by us, and following one hands whoever planted it the value that names this session to
-    # other software (a link pointing at a file holding "deadbe" puts [deadbe] on the line — measured); that is defense in depth
-    # rather than the trust boundary, since planting the link needs write access to ~/.claude, which also buys writing the
-    # registry record itself. The WRONG KIND of thing is not an attack at all, just a mess left behind, and it fails in the
-    # opposite direction: a regular file where the directory belongs makes every mkdir -p fail so the marker can never land, and
-    # a directory where the entry belongs keeps [ -f ] false forever — either way every frame re-forks a job that cannot finish,
-    # and in the second case "mv -f" buries one temp file inside that directory per frame. Both shapes: read nothing, start
-    # nothing. There is nothing to repair here, and repairing it would mean deleting something we did not create.
-    [ ! -L "$PEER_REF_DIR" ] || return 0
-    [ ! -e "$PEER_REF_DIR" ] || [ -d "$PEER_REF_DIR" ] || return 0
-    [ ! -L "$cache" ] || return 0
-    [ ! -e "$cache" ] || [ -f "$cache" ] || return 0
-    # Current = the record is not newer than the entry. A newer record is most often Claude Code's own status rewrite of this
-    # same session, which the stale path below keeps when the socket is unchanged. -nt compares whole seconds here, so a pid
-    # recycled into a new session INSIDE the same second as its cache entry was written keeps showing the previous session's
-    # reference for exactly one frame; the next frame sees the newer record and decides by its socket.
-    if [ -f "$cache" ] && [ ! "$reg" -nt "$cache" ]; then
-        IFS= read -r -n 7 v < "$cache" 2>/dev/null          # -n 7 bounds the read: a longer entry can only fail the glob below
-        case "$v" in
-            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) peer_ref="$v" ;;
-        esac
-        # Any entry that is not six hex — the "-" marker a failed derivation leaves behind, or a torn write — means no reference
-        # AND no job. Without that, a record which can never yield one (unparseable, wrong type, field missing) re-forks a doomed
-        # jq+shasum on EVERY frame: it never converges, and on a large record the background jq steals enough CPU to push the
-        # foreground past its 2 ms budget (measured +2.2..2.8 ms with a 10 MB unparseable record). The retry trigger stays the
-        # record's own mtime, so a Claude Code build that starts writing a usable record is picked up on the next frame after it does.
-        return 0
-    fi
-    [ -f "$cache" ] && peer_ref_keep "$reg" "$cache"        # stale: keep the entry's reference if the record names its socket
-    peer_ref_update "$1" "$now" >/dev/null 2>&1 </dev/null &   # cold or stale → derive for the NEXT frame, never for this one.
-    return 0                                                #   </dev/null per the stdin hard rule; both streams discarded so a
-}                                                           #   failing jq/shasum can never interleave with the rendered line.
-
-# Stale frame only: keep the entry's reference when the record PROVABLY names the socket string the reference was hashed from
-# (line 2 of the entry). The reference is a function of that string alone, so the same string means the same reference, the one
-# Claude Code's agent listing shows. "Provably" means this builtin reading of the record must agree with the job's jq; whatever it
-# cannot prove falls back to the frame the build before this rule rendered (no reference, the job started all the same). The five
-# conditions are the ones the spec states, numbered below. A separate function rather than inline code in read_peer_ref because
-# bash copies a function body on every call: inlined, the steady state measured +0.003..0.006 ms per frame; called, within noise.
-peer_ref_keep() {   # $1=registry record $2=cache entry → peer_ref=<the entry's reference> when all five conditions hold
-    local v s rec sk
-    { IFS= read -r -n 7 v; IFS= read -r -n 257 s; } 2>/dev/null < "$2"   # 257: a line 2 past the 256-byte cap can never match
-    case "$v" in
-        [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;            # 1. line 1 is a reference (not the "-" marker) ...
-        *) return 0 ;;
-    esac
-    [ -n "$s" ] || return 0                                             #    ... and line 2 records a socket
-    IFS= read -r -d '' -n "$PEER_REG_MAX" rec 2>/dev/null < "$1" && return 0
-                                     # 2. success means the read stopped at a NUL or filled the bound; only a read that hit
-                                     #    end-of-file holds the whole record (so a record of exactly PEER_REG_MAX bytes is refused)
-    case "$rec" in
-        *\\*) return 0 ;;            # 3. no backslash: no escapes, so every string's bytes are its decoded value
-        *'"messagingSocketPath"'*'"messagingSocketPath"'*|*'"messagingSocketPath"messagingSocketPath"'*) return 0 ;;
-    esac                             # 4. the key at most once (jq takes the last of two), counting two that share a quote
-    [[ $rec =~ $PEER_SOCK_RE ]] || return 0                             # 4. ... and present; 5. followed by a colon and a string
-    sk=${BASH_REMATCH[1]}; sk=${sk:0:256}                               #    cut where the job's cap cuts (LC_ALL=C: bytes)
-    [ "$sk" = "$s" ] && peer_ref=$v                                     #    and equal to line 2, which is non-empty, so sk is too
-    return 0
-}
-
-# Detached worker: derive this session's reference and publish it for the next frame. Exactly one field is read from the record and
-# only when its JSON type is string; the value is capped at 256 characters like every other external string; the result is published
-# only when it matches ^[0-9a-f]{6}$. jq runs here and NOT inside parse_input's single pass on purpose — folding the record into
-# that jq (say with --slurpfile) would let a record written half-way turn one decorative field into 23 empty stdin fields.
-peer_ref_update() {   # $1=claude pid $2=now (Unix seconds, for the age prune) — detached worker
-    umask 077                                            # cache dir 700 / entry 600: it enumerates which sessions are open on this
-                                                         # machine. Subshell-scoped (only ever run as a detached background job).
-    # ref stays "-" unless a digest passes the whitelist, and that marker is the POINT of every failure path here: publishing
-    # "this record yields no reference" is what stops the next frame re-forking this same doomed job. "-" can never be displayed
-    # — read_peer_ref accepts six hex and nothing else — so the marker is invisible to the line by construction.
-    local pid=$1 nowsec=$2 sock dg ref='-' ent tmp dest f p mt cut
-    sock=$(jq -r 'if (.messagingSocketPath | type) == "string" then .messagingSocketPath else empty end' \
-              "$PEER_REG_DIR/$pid.json" 2>/dev/null)
-    if [ -n "$sock" ]; then                              # an unparseable file, an absent field, a non-string value and an EMPTY
-        sock=${sock:0:256}                               #   string all fall through to the marker: they are one outcome by design
-        dg=$(printf '%s' "session:$sock" | shasum -a 256 2>/dev/null); dg=${dg%% *}   # "<hex>  -" → the hex
-        case "$dg" in
-            [0-9a-f]*) ;;
-            *) dg=$(printf '%s' "session:$sock" | openssl dgst -sha256 2>/dev/null); dg=${dg##*= } ;;   # "…(stdin)= <hex>" → the hex
-        esac
-        case "${dg:0:6}" in
-            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ref=${dg:0:6} ;;   # else: no SHA-256 tool, or output we do not know
-        esac
-    fi
-    mkdir -p "$PEER_REF_DIR" 2>/dev/null || return 0
-    [ -d "$PEER_REF_DIR" ] && [ ! -L "$PEER_REF_DIR" ] || return 0   # mkdir -p succeeds on a symlink to a directory; never write through one
-    # The destination must be absent or a plain file. Checked BEFORE the temp file exists, because the shape this guards against is
-    # a DIRECTORY sitting where the entry belongs: "mv -f" would then move the temp file INTO it, once per frame, forever.
-    dest="$PEER_REF_DIR/$pid"
-    [ ! -L "$dest" ] || return 0                         # -e and -f below both FOLLOW links, so the link test has to come first:
-                                                         #   without it a link to a regular file passes -f, and a dangling one
-                                                         #   passes -e, and "mv -f" then replaces the LINK. Nothing is written
-                                                         #   through to the target either way, but replacing it is still replacing
-                                                         #   something we did not create. Mirrors the read side's own -L test.
-    [ ! -e "$dest" ] || [ -f "$dest" ] || return 0
-    # Line 1 is the reference (or the "-" marker alone); line 2 is the exact socket string it was hashed from, which is what lets a
-    # later frame keep the reference across a registry rewrite that names the same socket (peer_ref_keep). One line cannot hold a
-    # string with a line feed in it, so such a socket gets no line 2 and is simply never kept.
-    ent=$ref$'\n'
-    if [ "$ref" != - ]; then
-        case "$sock" in *$'\n'*) ;; *) ent=$ent$sock$'\n' ;; esac
-    fi
-    tmp="$PEER_REF_DIR/.$pid.$$"                         # write-then-rename: a concurrent frame can never read a partial value
-    printf '%s' "$ent" > "$tmp" 2>/dev/null && mv -f "$tmp" "$dest" 2>/dev/null
-    rm -f "$tmp" 2>/dev/null
-    # Disk hygiene by age, not by liveness: unlike the PATH_CLICK map this record can correct itself from the registry, so there is
-    # nothing for a ps sweep to fix — only stale files to remove. The window is RL_REG_TTL (7d), the longest retention the script
-    # already uses; deleting an entry a live session still needs is harmless, its next frame re-derives it.
-    case "$nowsec" in ''|*[!0-9]*) return 0 ;; esac
-    [ -d "$PEER_REF_DIR" ] && [ ! -L "$PEER_REF_DIR" ] || return 0   # re-checked: this loop DELETES, so it must never walk a link
-    cut=$(( nowsec - ${RL_REG_TTL:-604800} ))
-    for f in "$PEER_REF_DIR"/*; do
-        p=${f##*/}
-        case $p in ''|*[!0-9]*) continue ;; esac          # skip the literal glob when the dir is empty, and any stray file
-        mt=$(stat -f '%m' "$f" 2>/dev/null)
-        case $mt in ''|*[!0-9]*) continue ;; esac
-        [ "$mt" -lt "$cut" ] && rm -f "$f" 2>/dev/null
-    done
-    return 0                                             # the walk's last comparison is not this function's answer
-}
-
-
 # ── Subagent summary state (subagent-summary-line) ─────────────────────────────────────────────────────────────────────────
 # Only subagent-status-line.sh sees the subagent task list, and only this command can print the summary line, so the counts
 # cross over through one file per session: ~/.claude/sl-subagents/<session_id>, one line
 # "V1 <written_epoch_s> <FAIL> <KILL> <PAUS> <RUN> <IDLE> <PEND> <DONE>", rewritten by that command on every 5 s tick.
-# The file is untrusted input and, like the registry record, it is made safe by construction rather than by filtering: it
+# The file is untrusted input and it is made safe by construction rather than by filtering: it
 # is accepted only as "V1" plus eight canonical decimal fields (1 to 10 digits, single spaces, no leading zero), and the
 # only text derived from it that reaches the line is counts build_sub_line formats itself. The leading-zero refusal is
 # what keeps shell arithmetic base ten without a 10# prefix: "08" would be an invalid octal number (an error on stderr)

@@ -1,20 +1,20 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154  # globals read here are assigned by the sibling collect.sh (see READS header); lint via: shellcheck -x statusline-command.sh
-# render.sh — render output: palette + single-line assembly (left = path/resources/time, right = git/session, right-aligned)
+# render.sh — render output: palette + single-line assembly (left = path/resources/time, right = git/worktree, right-aligned)
 #
 # READS : config (CTX_BAR NORM_THINKING STYLE RIGHT_ALIGN EDGE_PAD JGAP BURN_SENS LASTMSG_WARN LASTMSG_STALE) + every global written by collect.sh
 # WRITES: stdout (single colored status line) and _subline (the subagent summary line, printed by the entry point; "" = none).
 #         The palette (WH MD GR…TRK) must be global so it's reachable across functions;
-#         the assembly working variables (parts parts2 _pct _ttl _dur _tok _rate_full _rate_compact _line _rmin bar display_dir git_seg…)
+#         the assembly working variables (parts parts2 _pct _ttl _dur _tok _rate_full _rate_compact _line bar display_dir git_seg…)
 #         and the per-segment handles built by build_left/build_right for degrade_layout (seg_path seg_model_full/compact seg_effort
-#         seg_thinking seg_ctx_full/compact seg_tok seg_5h_full/compact seg_7d seg_lastmsg seg_git_full/nodiff seg_worktree seg_session)
+#         seg_thinking seg_ctx_full/compact seg_tok seg_5h_full/compact seg_7d seg_lastmsg seg_git_full/nodiff seg_worktree)
 #         are deliberately not local (this module is the terminal stage, nobody reads them afterward); external code should not depend on them
 #
 # Pure-bash string concatenation throughout, zero forks; $'..' stores the ESC byte directly, no printf fork needed.
 
 
 # Palette: the STYLE library (dark themes). Each set is a complete role mapping with values from that theme's official palette:
-#   WH primary text / MD model name / CY project path / DM secondary gray (timestamp/session/effort normal) / SP structural gray (separators, /)
+#   WH primary text / MD model name / CY project path / DM secondary gray (timestamp/worktree/effort normal) / SP structural gray (separators, /)
 #   GR→YL→OG→RD semantic ladder (4 quota levels, 4 progress-bar zones; OG doubles as effort=medium, RD doubles as low/no-think/ctx>80% alert)
 #   RD_DATA data red (-line count, a tier apart from alert red) / TRK progress-bar track
 # A _theme name containing "light" uses the fixed light palette; only dark themes consult STYLE.
@@ -507,11 +507,12 @@ build_left() {
 }
 
 
-# Right (the right-align anchor): git / worktree / session name — the session name is the longest and least important,
-# so it goes at the very end of the line, minimizing what's sacrificed when the terminal can't fit it and truncates.
+# Right (the right-align anchor): git / worktree. There is no session segment: Claude Code draws the session name, which the
+# session-name hook sets to "<messaging name> [<ref>] <title>", on the prompt box border, so the line shows neither the name nor
+# a reference (change drop-session-segment). session_name is still parsed and sanitized by parse_input; nothing renders it.
 build_right() {
     parts2=()
-    seg_git_full=""; seg_git_nodiff=""; seg_worktree=""; seg_session=""
+    seg_git_full=""; seg_git_nodiff=""; seg_worktree=""
 
     if [ -n "$git_branch" ]; then
         seg_git_nodiff="${WH}${git_branch}${git_dirty}${RS}"   # branch + dirty marker, no diffstat (degrade step 2 drops only the +N/-N)
@@ -525,24 +526,6 @@ build_right() {
         parts2+=("$seg_git_full")
     fi
     [ -n "$worktree_name" ] && { seg_worktree="${DM}[wt:${worktree_name}]${RS}"; parts2+=("$seg_worktree"); }
-    # Session segment = "[<peer ref>] <session name>". Either half alone is enough to produce it: with a reference but no name the
-    # segment is the bracketed reference on its own (input that used to render nothing at all), and with no reference it is the
-    # bare name, byte-identical to what this line has always printed. Same DM role for both halves — no new segment kind, no new
-    # palette role, still the rightmost and least prominent segment of the right half.
-    # Own-reference omission: a name that already carries this frame's own "[<peer ref>]" (a hook sets "<messaging name> [<ref>]
-    # <title>", which Claude Code also draws on the prompt box border) gets no session segment at all, and so no separator before
-    # it. The bracket token is quoted on purpose: unquoted, [7921c3] is a bracket expression matching any ONE of 7 9 2 1 c 3, which
-    # nearly every name contains. The worktree segment stays: it is not part of this segment and the name does not carry it.
-    # No reference (cold cache, no registry, any failure) leaves the rule off, so the bare name renders exactly as before.
-    if [ -n "$peer_ref" ] && [[ $session_name == *"[$peer_ref]"* ]]; then
-        :
-    elif [ -n "$peer_ref" ]; then
-        if [ -n "$session_name" ]; then seg_session="${DM}[${peer_ref}] ${session_name}${RS}"
-        else                            seg_session="${DM}[${peer_ref}]${RS}"; fi
-        parts2+=("$seg_session")
-    elif [ -n "$session_name" ]; then
-        seg_session="${DM}${session_name}${RS}"; parts2+=("$seg_session")
-    fi
 }
 
 
@@ -551,9 +534,9 @@ build_right() {
 # the assembled line fits the drawable width, applying each step only when the prior step still overflows (earliest sufficient step).
 # Steps map: 1 = gap→junction (done by render_line's junction tier, not here); 2 drop diffstat; 3 drop worktree; 4 ctx→compact;
 # 5 drop git branch; 6 drop last-msg; 7 drop 7d; 8 drop token (session+subagent as one unit); 9 model→compact; 10 drop model;
-# 11 truncate session with … (done by render_line's right-truncation tier); 12 drop session; 13 5h→compact (keep burn, drop countdown);
+# 11 and 12 no action (they truncated and dropped the session segment, which no longer exists); 13 5h→compact (keep burn, drop countdown);
 # 14 core only = path + ctx%. Shrink precedes drop for every segment that has both forms (4<later ctx drop never happens since % is core;
-# 9<10 model; 11<12 session; 13 collapses 5h, never dropped — it stays as the core-adjacent resource). Core (path + ctx%) is never dropped.
+# 9<10 model; 13 collapses 5h, never dropped — it stays as the core-adjacent resource). Core (path + ctx%) is never dropped.
 degrade_layout() {   # $1 = sacrifice step (2..14) → rebuild parts[] / parts2[]
     local step=$1
     # Left half, in display order. Each segment included unless its drop step has been reached; ctx/model/5h swap to compact at their step.
@@ -571,13 +554,11 @@ degrade_layout() {   # $1 = sacrifice step (2..14) → rebuild parts[] / parts2[
     [ -n "$seg_7d" ] && [ "$step" -lt 7 ] && parts+=("$seg_7d")                 # step 7 drops the 7d quota
     [ -n "$seg_lastmsg" ] && [ "$step" -lt 6 ] && parts+=("$seg_lastmsg")       # step 6 drops the last-message time
 
-    # Right half. git: full→nodiff at step 2, dropped at step 5; worktree dropped at step 3; session dropped at step 12
-    # (step 11 = truncate session is delegated to render_line's right-truncation tier, which keeps git and cuts the name tail).
+    # Right half. git: full→nodiff at step 2, dropped at step 5; worktree dropped at step 3. From step 5 on the right half is empty.
     parts2=()
     if   [ "$step" -lt 2 ] && [ -n "$seg_git_full" ]; then parts2+=("$seg_git_full")
     elif [ "$step" -lt 5 ] && [ -n "$seg_git_nodiff" ]; then parts2+=("$seg_git_nodiff"); fi
     [ -n "$seg_worktree" ] && [ "$step" -lt 3 ] && parts2+=("$seg_worktree")
-    [ -n "$seg_session" ] && [ "$step" -lt 12 ] && parts2+=("$seg_session")
 }
 
 
@@ -661,25 +642,6 @@ trunc_head() {   # $1=string with color codes $2=visible-width cap (>=2) → _tr
     _trunc="${best}"$'\033[0m'"…"
 }
 
-# Smallest right-half budget at which a head-truncated right half may still be emitted. Without a peer reference that is 2, the
-# minimum trunc_head can render (one visible cell plus the …). With one it is higher, because the reference identifies this session
-# to software outside the line: a cut landing inside "[7921c3]" would print "[7921" or "[79", which does not read as a damaged token
-# but as a DIFFERENT session — strictly worse than showing none. trunc_head keeps the greedy prefix that fits in cap-1 cells, so a
-# cap of (cells up to and including the token) + 1 guarantees the whole token survives; below that the caller must drop the session
-# segment outright (sacrifice step 12) instead of cutting it (spec "Shrink and truncate preferred over drop"). Cutting BEFORE the
-# token would also be legal by that invariant, but it cannot arise: the reference sits at the head of the last segment, so any cut
-# short of it has already removed the whole segment. The token is located in the string that is actually about to be truncated
-# rather than assumed present, because the right half loses that segment at step 12 and keeps being truncated afterwards.
-_right_trunc_floor() {   # $1=the right half as it would be truncated → _rmin
-    _rmin=2
-    [ -n "$peer_ref" ] || return 0
-    local tok="[$peer_ref]" pre
-    pre=${1%"$tok"*}                       # text before the LAST occurrence; unchanged when the token is not in the string
-    [ "$pre" = "$1" ] && return 0
-    vis_width "$pre"
-    _rmin=$(( _w + ${#tok} + 1 ))
-}
-
 # Print one part bounded to $2 visible columns: print whole if it fits, else head-truncate with … . Single source for the
 # left-only / right-empty width-bounding tiers in render_line (previously two byte-identical blocks → fix-one-forget-the-other risk).
 emit_bounded() {   # $1=string with color codes $2=visible-width cap
@@ -719,7 +681,7 @@ render_core_only() {   # $1=avail (drawable width)
 # When the line doesn't fit (gap<1): keep the left part whole, truncate the right part (name at the very end) with … to fit exactly, still right-aligned —
 # never lets the whole line exceed the drawable width and get hard-cut by the terminal (the old │-join fallback emitted an over-wide line whose name the terminal ate; fixed).
 # Pathologically narrow terminal where even the left part is wider than the drawable width: drop the right part, head-truncate the left part too to guarantee no overflow.
-# Right empty but width known (non-git dir, no session name): bound the left part alone (same head-truncate) so a long left (deep path / long last-msg) can't overflow/wrap.
+# Right empty but width known (non-git dir, no worktree): bound the left part alone (same head-truncate) so a long left (deep path / long last-msg) can't overflow/wrap.
 # Fallback: RIGHT_ALIGN off / width unavailable → can't measure width, so do the old │-join; one side empty → print the other.
 render_line() {
     SEP="${SP} │ ${RS}"
@@ -729,17 +691,14 @@ render_line() {
 
     # Fixed sacrifice order (spec "Fixed sacrifice order" / "Width-tiered rendering"): when width is measurable and the full set
     # doesn't fit even at the junction tier, walk degrade_layout in the fixed 14-step order — applying each step only when the prior
-    # step still overflows — until the line fits. Steps split across two helpers so SHRINK precedes DROP for the session:
-    #  • Phase A (steps 2..11): drop diffstat / worktree / ctx-compact / git / last-msg / 7d / token / model-compact / model-drop,
-    #    then at step 11 the session is still PRESENT — the fall-through right-truncation tier head-truncates it with … (step 11's action).
-    #    The loop breaks at the earliest step whose junction/roomy layout fits, OR (at step 11) when a … -truncated session is still viable
-    #    (rbudget>=2) so the session is TRUNCATED before it is ever dropped (spec "Shrink and truncate preferred over drop").
-    #  • Phase B (steps 12..13): only if even a 2-cell-truncated session can't fit — drop the session, then collapse the 5h quota to
-    #    remaining% (keeping any burn alarm). Step 14 (core only) is the final guarantee that path + ctx% survive.
+    # step still overflows — until the line fits: drop diffstat / worktree / ctx-compact / git / last-msg / 7d / token / model-compact /
+    # model-drop (steps 2..10); steps 11 and 12 find nothing (there is no session segment, so the right half is already empty from
+    # step 5 on); step 13 collapses the 5h quota to remaining% (keeping any burn alarm). Step 14 (core only) is the final guarantee
+    # that path + ctx% survive. The loop breaks at the earliest step whose junction/roomy layout fits.
     # The full set still fits → the loop body never runs, so the roomy / junction tiers below handle the wide common case unchanged
-    # (existing A/A2/B/J/K behaviours preserved). Step 1 (gap→junction) and 11/14 (truncate) are realised by the tiers below.
+    # (existing A/A2/B/J/K behaviours preserved). Step 1 (gap→junction) and 14 (truncate) are realised by the tiers below.
     if [ -n "$left" ] && $RIGHT_ALIGN && [ "${term_cols:-0}" -gt 0 ] 2>/dev/null; then
-        local _avail=$(( term_cols - EDGE_PAD )) _step _lw _rw _jw _rb
+        local _avail=$(( term_cols - EDGE_PAD )) _step _lw _rw _jw
         vis_width "$left"; _lw=$_w; vis_width "$right"; _rw=$_w
         # junction-tier width = left + " │ " (JSEP_W) + right, with the leading gap; fits when there's room for at least a 1-cell gap.
         if [ $(( _avail - _lw - ( _rw>0 ? JSEP_W : 0 ) - _rw )) -lt "$JGAP" ]; then
@@ -750,14 +709,6 @@ render_line() {
                 join_parts "${parts2[@]}"; right="$_line"; vis_width "$right"; _rw=$_w
                 if [ -n "$right" ]; then _jw=$(( _lw + JSEP_W + _rw )); else _jw=$_lw; fi
                 [ $(( _avail - _jw )) -ge 1 ] && break          # earliest step whose junction/roomy layout leaves >=1 gap → done
-                # At step 11 the session is still present: prefer truncating it (fall-through right-truncation) over dropping it (step 12).
-                # rbudget mirrors the fall-through tier's budget; >=2 means a … -truncated right still fits, so stop here and let it render.
-                if [ "$_step" -eq 11 ] && [ -n "$right" ]; then
-                    _rb=$(( _avail - _lw - JSEP_W - 1 ))
-                    _right_trunc_floor "$right"            # 2, or wide enough to keep a whole "[ref]": under that, fall through
-                                                           # to step 12 and drop the segment rather than cut inside the token
-                    [ "$_rb" -ge "$_rmin" ] && break
-                fi
                 _step=$(( _step + 1 ))
             done
             # Core-only tier (step 14): if even step 13's left (path + ctx% + collapsed 5h) overflows, drop to the bare core
@@ -788,15 +739,10 @@ render_line() {
             printf '%s%s%s%s\n' "$left" "$pad" "$JSEP" "$right"
             return
         fi
-        # Doesn't fit: keep the left part, truncate the right to rbudget (keep git, cut the name tail), still keep the junction │, right-aligned
+        # Doesn't fit: keep the left part, truncate the right to rbudget, still keep the junction │, right-aligned. 2 is the minimum
+        # trunc_head can render (one visible cell plus the …).
         local rbudget=$(( avail - lw - JSEP_W - 1 ))   # -1 reserves the minimum one-cell gap
-        # The twin of the step-11 test above, and the tier that actually calls trunc_head, so it carries its own floor rather than
-        # trusting its caller's. The two are not independent today: git and the worktree are already gone by steps 5 and 3, so at
-        # step 11 the right half IS the session segment alone and both tests see the same budget and the same string — mutating
-        # either one alone still keeps the token whole (measured); it takes reverting BOTH to emit "[7921…". They differ only in the
-        # fallback they pick (step 12 drops the segment and keeps degrading; this tier drops the whole right half).
-        _right_trunc_floor "$right"
-        if [ "$rbudget" -ge "$_rmin" ]; then
+        if [ "$rbudget" -ge 2 ]; then
             trunc_head "$right" "$rbudget"    # _tw = exact post-truncation visible width (perl-computed, always <=rbudget)
             printf -v pad '%*s' "$(( avail - lw - JSEP_W - _tw ))" ''   # pad>=1, line width is exactly avail
             printf '%s%s%s%s\n' "$left" "$pad" "$JSEP" "$_trunc"
