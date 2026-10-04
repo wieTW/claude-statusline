@@ -52,6 +52,13 @@ SUBBASE_OK=no; pin_base "$SUBBASE_REV" "${SL_BASE_DIR:-}" "$WORK/base" && SUBBAS
 # omission cases, which do not use the pin, still pass.
 OWNBASE_REV=954d93b
 OWNBASE_OK=no; pin_base "$OWNBASE_REV" "${SL_OWNBASE_DIR:-}" "$WORK/ownbase" && OWNBASE_OK=yes
+# The build before change keep-peer-ref-when-socket-unchanged ("the keep base"), for the KEEP checks its spec states against that
+# build: byte-identity of every stale frame whose socket cannot be proven unchanged and of every frame the change does not target,
+# the external commands of the stale frame and the read_peer_ref time bounds. A third pin on purpose: SUBBASE_REV and OWNBASE_REV
+# above stay where they are. Pinned at the commit below, or SL_KEEPBASE_DIR when that is set, copied to $WORK/keepbase; KEEP-0
+# fails when the copy is missing. Re-pinned only on purpose, like the two above.
+KEEPBASE_REV=68ebf35
+KEEPBASE_OK=no; pin_base "$KEEPBASE_REV" "${SL_KEEPBASE_DIR:-}" "$WORK/keepbase" && KEEPBASE_OK=yes
 
 # Pull EDGE_PAD / JGAP from the script so the asserts track the real config instead of hardcoding 3 / 2.
 EDGE_PAD=$(sed -n 's/^EDGE_PAD=\([0-9][0-9]*\).*/\1/p' "$SL/statusline-command.sh"); EDGE_PAD=${EDGE_PAD:-3}
@@ -4378,6 +4385,19 @@ print("%s %.4f %.4f %+.4f" % ("ok" if n - o <= 0.05 else "over", n, o, n - o))'
 fi
 
 [ "$ownbad" -eq 0 ] && echo "  OWN omission (with and before a title, reference alone, worktree kept, no repository), cold first frame, byte-identity of ten names at six widths, omitted layout = base empty-name frame at 200..2, 0, RIGHT_ALIGN=false and no repository, same external commands, build_right time bound OK" || fail=1
+
+# KEEP (change keep-peer-ref-when-socket-unchanged) Claude Code rewrites a session's registry record on every busy/idle switch
+# without changing messagingSocketPath, and the reference is a function of that string alone. A record newer than the cache entry
+# therefore keeps the entry's reference when the record provably names the socket the entry records (line 2 of the entry), and
+# renders as the build before this change otherwise. Frames go through peerwrap.sh (the PEER harness) and keepplant.sh (planted
+# state, below), in a HOME of their own; comparisons are against the pinned build before this change ($WORK/keepbase).
+echo "── KEEP. PEER REFERENCE KEPT ACROSS A REGISTRY REWRITE: same socket keeps [7921c3]; anything unproven renders as the base build"
+keepbad=0
+# KEEP-0 the pinned base build must be there, or every comparison below would compare the new build with nothing.
+[ "$KEEPBASE_OK" = yes ] \
+  || { echo "  ★ FAIL KEEP-0 the keep base build is missing (git archive $KEEPBASE_REV failed and SL_KEEPBASE_DIR is unset)"; keepbad=1; }
+
+[ "$keepbad" -eq 0 ] && echo "  KEEP base build pinned OK" || fail=1
 
 echo "── EFF. EFFORT MODE: ultracode from attachment records, /effort output and the claude argv fallback; latest event wins; quoted text never counts"
 effbad=0
