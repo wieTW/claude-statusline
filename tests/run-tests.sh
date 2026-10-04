@@ -1263,6 +1263,32 @@ JNOTP=$(jq -cn --arg cwd "$SL" '
     session_id:"sl-selftest", transcript_path:"/nonexistent/sl-missing.jsonl" }')
 u10=$(run 200 "$JNOTP" | strip)
 case "$u10" in *"09:30 (10m)"*|*"09:30 (11m)"*) echo "  U10 transcript-missing falls back to lm_epoch (10m) OK" ;; *) echo "  ★ FAIL U10 fallback expected 09:30 (10m): [$u10]"; fail=1 ;; esac
+# U11-U14 SUBAGENT-AWARE IDLE: act_epoch = newest mtime over the main transcript, <session dir>/subagents/*.jsonl and
+# <session dir>/subagents/workflows/*/agent-*.jsonl. Subagent and Workflow worker transcripts never touch the main file, so
+# anchoring on it alone let (Δ) grow red while agents were working. Own session directory under $WORK, removed afterwards.
+USD="$WORK/u-sub"; UTP="$USD/sess.jsonl"; USUB="$USD/sess/subagents"
+mkdir -p "$USUB/workflows/wf_1"; : > "$UTP"; : > "$USUB/agent-a1.jsonl"; : > "$USUB/workflows/wf_1/agent-w1.jsonl"
+JU=$(printf '%s' "$J" | jq -c --arg tp "$UTP" '.transcript_path = $tp')
+uage() { touch -t "$(date -r "$(( NOWS - $2 ))" '+%Y%m%d%H%M.%S')" "$1"; }   # $1=file $2=age in seconds
+printf '09:30 %s\n' "$(( NOWS - 7200 ))" > "$LMF"
+# U11 main transcript 2h old, a subagent wrote 90s ago → warm (1m), not (2H0m)
+uage "$UTP" 7200; uage "$USUB/agent-a1.jsonl" 90; uage "$USUB/workflows/wf_1/agent-w1.jsonl" 7200
+u11=$(run 200 "$JU" | strip)
+case "$u11" in *"09:30 (1m)"*|*"09:30 (2m)"*) echo "  U11 newer subagent transcript anchors the idle (1m) OK" ;; *) echo "  ★ FAIL U11 expected 09:30 (1m): [$u11]"; fail=1 ;; esac
+# U12 only a Workflow worker wrote recently → (1m)
+uage "$USUB/agent-a1.jsonl" 7200; uage "$USUB/workflows/wf_1/agent-w1.jsonl" 90
+u12=$(run 200 "$JU" | strip)
+case "$u12" in *"09:30 (1m)"*|*"09:30 (2m)"*) echo "  U12 newer Workflow worker transcript anchors the idle (1m) OK" ;; *) echo "  ★ FAIL U12 expected 09:30 (1m): [$u12]"; fail=1 ;; esac
+# U13 older agent files never pull the anchor back from a fresh main transcript → (1m)
+uage "$UTP" 90; uage "$USUB/workflows/wf_1/agent-w1.jsonl" 7200
+u13=$(run 200 "$JU" | strip)
+case "$u13" in *"09:30 (1m)"*|*"09:30 (2m)"*) echo "  U13 older agent files keep the main-transcript anchor (1m) OK" ;; *) echo "  ★ FAIL U13 expected 09:30 (1m): [$u13]"; fail=1 ;; esac
+# U14 no matching agent file (empty globs; a fresh .meta.json is not a transcript) → main transcript's (10m)
+rm -f "$USUB/agent-a1.jsonl" "$USUB/workflows/wf_1/agent-w1.jsonl"; : > "$USUB/agent-a1.meta.json"
+uage "$UTP" 600; uage "$USUB/agent-a1.meta.json" 30
+u14=$(run 200 "$JU" | strip)
+case "$u14" in *"09:30 (10m)"*|*"09:30 (11m)"*) echo "  U14 no agent transcript → main-transcript anchor (10m) OK" ;; *) echo "  ★ FAIL U14 expected 09:30 (10m): [$u14]"; fail=1 ;; esac
+rm -rf "$USD"
 printf '06-07 19:38\n' > "$LMF"   # restore baseline
 
 echo "── DUR. SESSION DURATION drives the time segment: cost.total_duration_ms → '<dur> (Δ)', replaces clock, keeps Δ, format boundaries"
@@ -1297,7 +1323,7 @@ d5=$(run 200 "$J" | strip)
 case "$d5" in *"09:30 (10m)"*|*"09:30 (11m)"*) echo "  DUR5 no-cost → legacy clock fallback (09:30) OK" ;; *) echo "  ★ FAIL DUR5 expected clock fallback 09:30 (10m): [$d5]"; fail=1 ;; esac
 printf '06-07 19:38\n' > "$LMF"   # restore baseline
 
-echo "── API. API THINKING TIME is the top-priority primary: cost.total_api_duration_ms → fmt_dur_s '<dur> (Δ)', overrides duration+clock, 3-level fallback"
+echo "── API. SESSION WALL-CLOCK is the primary; cost.total_api_duration_ms is never shown (it sums parallel subagent API time)"
 # mkapi: a standard roomy frame whose cost object ($1 = whole JSON cost object) drives the time segment. Same session_id → the last-msg file applies.
 mkapi() { jq -cn --arg cwd "$SL" --arg tp "$TP" --argjson c "$1" '
   { workspace:{current_dir:$cwd, project_dir:$cwd}, model:{display_name:"Opus 4.8 (1M context)"},
@@ -1305,74 +1331,63 @@ mkapi() { jq -cn --arg cwd "$SL" --arg tp "$TP" --argjson c "$1" '
     rate_limits:{ five_hour:{used_percentage:23, resets_at:(now+3960|floor)},
                   seven_day:{used_percentage:84, resets_at:(now+112000|floor)} },
     session_id:"sl-selftest", transcript_path:$tp, cost:$c }'; }
-# API1: api time is the PRIMARY (overrides BOTH the duration 1H15m and the clock 09:30); the Δ-since-last-prompt is kept → "3m45s (10m)"
-lmset 09:30 "$(( NOWS - 600 ))"
-a1=$(run 200 "$(mkapi '{"total_duration_ms":4521000,"total_api_duration_ms":225000}')" | strip)
-case "$a1" in *"3m45s (10m)"*|*"3m45s (11m)"*) echo "  API1 api primary + Δ kept (3m45s (10m)) OK" ;; *) echo "  ★ FAIL API1 expected 3m45s (10m): [$a1]"; fail=1 ;; esac
-case "$a1" in *"1H15m"*) echo "  ★ FAIL API1 duration form 1H15m leaked (api must replace it): [$a1]"; fail=1 ;; esac
-case "$a1" in *"09:30"*) echo "  ★ FAIL API1 absolute clock 09:30 not replaced by api time: [$a1]"; fail=1 ;; esac
-# API2: fmt_dur_s boundary table (remove last-msg so only the bare primary shows, no Δ noise). Delegates to fmt_dur at >=1h.
+# API1 the reported case: a 23.3h session whose API counter reads 7.84h → "23H19m", never "7H50m"
 rm -f "$LMF"
-for pair in "500:0s" "45000:45s" "60000:1m0s" "3599000:59m59s" "4500000:1H15m" "97200000:1D3H"; do
-  ms=${pair%%:*}; want=${pair##*:}
-  a2=$(run 200 "$(mkapi "{\"total_api_duration_ms\":$ms}")" | strip)
-  case "$a2" in *"$want"*) : ;; *) echo "  ★ FAIL API2 api=${ms}ms expected $want: [$a2]"; fail=1 ;; esac
-done
-echo "  API2 fmt_dur_s boundaries (0s/45s/1m0s/59m59s/1H15m/1D3H) OK"   # 500ms row pins the sub-second s=0 branch (spec table row 1)
-a2p=$(run 200 "$(mkapi '{"total_api_duration_ms":45000}')" | strip)   # pin: sub-minute value carries NO minute prefix
-case "$a2p" in *"m45s"*) echo "  ★ FAIL API2 45s carries a spurious minute prefix: [$a2p]"; fail=1 ;; *"45s"*) echo "  API2 45s has no minute prefix OK" ;; *) echo "  ★ FAIL API2 45s missing: [$a2p]"; fail=1 ;; esac
-a2z=$(run 200 "$(mkapi '{"total_api_duration_ms":500}')" | strip)     # pin: sub-second (spec table row 1, s=0) is EXACTLY "0s", never "0m0s" — a plain *"0s"* substring would wrongly match "0m0s"
-case "$a2z" in *"m0s"*) echo "  ★ FAIL API2 sub-second carries a minute prefix (0m0s): [$a2z]"; fail=1 ;; *"0s"*) echo "  API2 sub-second → 0s (no minute prefix) OK" ;; *) echo "  ★ FAIL API2 0s missing: [$a2z]"; fail=1 ;; esac
-# API3: api time present, NO duration field → api is still the primary → "3m45s"
-a3=$(run 200 "$(mkapi '{"total_api_duration_ms":225000}')" | strip)
-case "$a3" in *"3m45s"*) echo "  API3 api primary with no duration field OK" ;; *) echo "  ★ FAIL API3 expected 3m45s: [$a3]"; fail=1 ;; esac
-# API4: invalid api time (0 / non-numeric / negative) falls back to the session-duration 1H15m (never a spurious 0s).
-# Build the frame JSON into a variable first: an inline $(run … "$(mkapi "…\":$bad")") triple-nests command subs and bash mangles the escaped quotes → empty frame.
-a4ok=1
-for bad in '0' '"abc"' '-5000'; do
-  j4=$(mkapi "{\"total_duration_ms\":4521000,\"total_api_duration_ms\":$bad}")
-  a4=$(run 200 "$j4" | strip)
-  case "$a4" in *"1H15m"*) : ;; *) echo "  ★ FAIL API4 api=$bad should fall back to 1H15m: [$a4]"; fail=1; a4ok=0 ;; esac
-  case "$a4" in *"0s"*) echo "  ★ FAIL API4 api=$bad rendered as 0s instead of falling back: [$a4]"; fail=1; a4ok=0 ;; esac
-done
-[ "$a4ok" = 1 ] && echo "  API4 invalid api (0/\"abc\"/-5000) falls back to duration 1H15m OK"
-# API5: cost object present but NEITHER field usable → clock fallback with its Δ → "09:30 (10m)"
+a1=$(run 200 "$(mkapi '{"total_duration_ms":83940000,"total_api_duration_ms":28236636}')" | strip)
+case "$a1" in *"7H50m"*) echo "  ★ FAIL API1 API counter 7H50m shown: [$a1]"; fail=1 ;; *"23H19m"*) echo "  API1 session age 23H19m, API counter hidden OK" ;; *) echo "  ★ FAIL API1 expected 23H19m: [$a1]"; fail=1 ;; esac
+# API2 duration + API counter + last-msg → "1H15m (10m)"; neither 3m45s nor the clock 09:30
 lmset 09:30 "$(( NOWS - 600 ))"
-a5=$(run 200 "$(mkapi '{"total_duration_ms":0,"total_api_duration_ms":0}')" | strip)
-case "$a5" in *"09:30 (10m)"*|*"09:30 (11m)"*) echo "  API5 both cost fields unusable → clock fallback 09:30 (10m) OK" ;; *) echo "  ★ FAIL API5 expected clock fallback 09:30 (10m): [$a5]"; fail=1 ;; esac
-# API6: last prompt <1min → Δ hidden, api primary alone → "3m45s" with no "("
-lmset 14:05 "$(( NOWS - 30 ))"
-a6=$(run 200 "$(mkapi '{"total_api_duration_ms":225000}')" | strip)
-case "$a6" in *"3m45s ("*) echo "  ★ FAIL API6 sub-minute prompt should hide Δ: [$a6]"; fail=1 ;; *"3m45s"*) echo "  API6 <1min prompt → api primary only, no Δ OK" ;; *) echo "  ★ FAIL API6 api primary missing: [$a6]"; fail=1 ;; esac
-# API7: cross-day prompt (26h ago → prior local calendar day) with an API primary → the elapsed-span primary is NEVER date-prefixed
-# (spec normative "An elapsed-span primary is never date-prefixed"); the date "MM-DD" prefix is a clock-fallback-only concern. The Δ still shows.
+a2=$(run 200 "$(mkapi '{"total_duration_ms":4521000,"total_api_duration_ms":225000}')" | strip)
+case "$a2" in *"1H15m (10m)"*|*"1H15m (11m)"*) echo "  API2 duration primary + Δ (1H15m (10m)) OK" ;; *) echo "  ★ FAIL API2 expected 1H15m (10m): [$a2]"; fail=1 ;; esac
+case "$a2" in *"3m45s"*|*"09:30"*) echo "  ★ FAIL API2 API time or clock leaked: [$a2]"; fail=1 ;; esac
+# API3 API counter alone + last-msg → the clock fallback "09:30 (10m)", no 3m45s
+a3=$(run 200 "$(mkapi '{"total_api_duration_ms":225000}')" | strip)
+case "$a3" in *"3m45s"*) echo "  ★ FAIL API3 API counter shown as primary: [$a3]"; fail=1 ;; *"09:30 (10m)"*|*"09:30 (11m)"*) echo "  API3 API counter alone → clock fallback OK" ;; *) echo "  ★ FAIL API3 expected 09:30 (10m): [$a3]"; fail=1 ;; esac
+# API4 API counter alone, no last-msg → no time segment: the frame equals the same frame without a cost object
+rm -f "$LMF"
+j4=$(mkapi '{"total_api_duration_ms":225000}'); j4n=$(printf '%s' "$j4" | jq -c 'del(.cost)')
+a4=$(run 200 "$j4" | strip); a4n=$(run 200 "$j4n" | strip)
+if [ -n "$a4" ] && [ "$a4" = "$a4n" ]; then echo "  API4 API counter alone, no last-msg → no time segment OK"; else echo "  ★ FAIL API4 frame differs from the no-cost frame: [$a4] vs [$a4n]"; fail=1; fi
+# API5 unusable duration (0 / "abc" / -5000) with a valid API counter → clock fallback, never the API time
+lmset 09:30 "$(( NOWS - 600 ))"
+a5ok=1
+for bad in '0' '"abc"' '-5000'; do
+  j5=$(mkapi "{\"total_duration_ms\":$bad,\"total_api_duration_ms\":225000}")
+  a5=$(run 200 "$j5" | strip)
+  case "$a5" in *"3m45s"*) echo "  ★ FAIL API5 dur=$bad showed the API time: [$a5]"; fail=1; a5ok=0 ;; *"09:30 (10m)"*|*"09:30 (11m)"*) : ;; *) echo "  ★ FAIL API5 dur=$bad expected 09:30 (10m): [$a5]"; fail=1; a5ok=0 ;; esac
+done
+[ "$a5ok" = 1 ] && echo "  API5 unusable duration (0/\"abc\"/-5000) → clock fallback OK"
+# API6 both cost fields zero → clock fallback with its Δ
+a6=$(run 200 "$(mkapi '{"total_duration_ms":0,"total_api_duration_ms":0}')" | strip)
+case "$a6" in *"09:30 (10m)"*|*"09:30 (11m)"*) echo "  API6 both cost fields unusable → clock fallback 09:30 (10m) OK" ;; *) echo "  ★ FAIL API6 expected 09:30 (10m): [$a6]"; fail=1 ;; esac
+# API7 cross-day prompt (26h ago) with a duration primary → the elapsed-span primary is never date-prefixed; Δ kept
 lmset 12:00 "$(( NOWS - 93600 ))"
-a7=$(run 200 "$(mkapi '{"total_api_duration_ms":225000}')" | strip)
+a7=$(run 200 "$(mkapi '{"total_duration_ms":97200000}')" | strip)
 case "$a7" in
-  *[0-9][0-9]-[0-9][0-9]\ 3m45s*) echo "  ★ FAIL API7 elapsed-span primary got a date prefix: [$a7]"; fail=1 ;;
-  *"3m45s (1D2H)"*|*"3m45s (1D3H)"*) echo "  API7 cross-day api primary: no date prefix, elapsed Δ kept OK" ;;
-  *) echo "  ★ FAIL API7 expected bare 3m45s with (1D2H) Δ: [$a7]"; fail=1 ;;
+  *[0-9][0-9]-[0-9][0-9]\ 1D3H*) echo "  ★ FAIL API7 elapsed-span primary got a date prefix: [$a7]"; fail=1 ;;
+  *"1D3H (1D2H)"*|*"1D3H (1D3H)"*) echo "  API7 cross-day duration primary: no date prefix, elapsed Δ kept OK" ;;
+  *) echo "  ★ FAIL API7 expected bare 1D3H with (1D2H) Δ: [$a7]"; fail=1 ;;
 esac
-# API8-API10 string-typed cost fields. CC sends numbers, but jq's tostring erases the type, so a string-typed value
-# reaches the arithmetic verbatim and a leading zero would be read as octal: "0900000" aborts the expression and spills
-# "value too great for base" onto the statusline (its output IS the screen), while a legal octal like "04521000" is
-# worse, formatting a wrong duration with no symptom. Each case asserts exit 0, empty stderr, and the DECIMAL reading.
+# API8-API10 string-typed cost fields. jq's tostring erases the type, so a string reaches the arithmetic verbatim and a
+# leading zero would be read as octal ("0900000" aborts the expression and spills onto the line; "04521000" silently
+# formats a wrong 20m). Each case asserts exit 0, empty stderr, and the DECIMAL reading.
 runapi() {   # $1=cost object → stdout in $WORK/api.out, stderr in $WORK/api.err, exit code in ARC
   printf '%s' "$(mkapi "$1")" | env COLUMNS=200 HOME="$FAKE_HOME" bash "$SL/statusline-command.sh" >"$WORK/api.out" 2>"$WORK/api.err"; ARC=$?
 }
-chkapi() {   # $1=label $2=expected substring in the rendered line
+chkapi() {   # $1=label $2=expected substring $3=forbidden substring ("" = none)
   local out errb; out=$(strip < "$WORK/api.out"); errb=$(wc -c < "$WORK/api.err" | tr -d ' ')
   if   [ "$ARC" -ne 0 ];   then echo "  ★ FAIL $1 exited $ARC (expected 0)"; fail=1
   elif [ "$errb" != "0" ]; then echo "  ★ FAIL $1 wrote $errb bytes to stderr: [$(cat "$WORK/api.err")]"; fail=1
+  elif [ -n "$3" ] && case "$out" in *"$3"*) true ;; *) false ;; esac; then echo "  ★ FAIL $1 shows forbidden [$3]: [$out]"; fail=1
   else case "$out" in *"$2"*) echo "  $1 OK" ;; *) echo "  ★ FAIL $1 expected [$2]: [$out]"; fail=1 ;; esac; fi
 }
 rm -f "$LMF"                                                   # bare primary, no Δ noise
-# API8 api time as a leading-zero string → decimal 900000ms = 900s → 15m0s (octal would abort the expression)
-runapi '{"total_api_duration_ms":"0900000"}'; chkapi API8 "15m0s"
-# API9 junk api time → falls through to the session-duration primary, still silently
-runapi '{"total_duration_ms":4521000,"total_api_duration_ms":"12a"}'; chkapi API9 "1H15m"
-# API10 the level-2 field carries the leading zero → decimal 4521000ms = 1H15m (octal 04521000 would render 20m)
-runapi '{"total_duration_ms":"04521000"}'; chkapi API10 "1H15m"
+# API8 the duration as a leading-zero string → decimal 4521000ms = 1H15m (octal 04521000 would render 20m)
+runapi '{"total_duration_ms":"04521000"}'; chkapi API8 "1H15m" ""
+# API9 a leading-zero duration that is not valid octal → decimal 900000ms = 15m, silently
+runapi '{"total_duration_ms":"0900000","total_api_duration_ms":"12a"}'; chkapi API9 "15m" ""
+# API10 a string API counter with a valid duration → the duration, and the API counter never appears (15m0s)
+runapi '{"total_duration_ms":4521000,"total_api_duration_ms":"0900000"}'; chkapi API10 "1H15m" "15m0s"
 printf '06-07 19:38\n' > "$LMF"   # restore baseline
 
 echo "── W. TOKENS: cumulative in+out, subagent ⊂ only when >0, foreground reads cache (never blocks)"
