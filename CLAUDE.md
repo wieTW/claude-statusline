@@ -90,8 +90,9 @@ bash assets/generate.sh
 `A2`, `B`… through the alphabet, plus `G` perf at the very end). Key feature sections:
 `T`/`T2` = rate-sync rule matrix + concurrency, `U` = last-msg age (incl. cross-day),
 `DUR` = session-duration primary, `API` = API counter never shown + 2-level fallback,
-`V` = parse_input positional sentinel, `W`/`X`/`X2` = token display/dedup/prune, `X3`–`X6` = twelve-field cache line +
-count reader / gate on the Workflow snapshot directory / data sources / dedup with a resume, `CNT` = agents_top and
+`V` = parse_input positional sentinel, `W`/`X`/`X2` = token display/dedup/prune, `X3`–`X6` = thirteen-field cache line +
+count reader / gate on the Workflow snapshot directory / data sources / dedup with a resume, `X7` = per-message max over
+streaming snapshots + recompute of an old-formula line, `CNT` = agents_top and
 agents_gone per file layout, `RU`/`RU2` = reused rules and the agreement with `tests/reuse-oracle.py` on
 `tests/fixtures/reuse-bc3d1f98.jsonl`,
 `CTX` = budget-aware context meter + 200k cliff, `Y` = burn projection, `CLK` = path-click publish + opener,
@@ -333,14 +334,19 @@ hot path, so the foreground only ever **reads** a tiny one-line-per-session cach
 `~/.claude/sl-tokens-cache` (`read_tokens`); a **detached** background job
 (`start_tokens_job` → `tokens_update`) re-sums and rewrites the cache for the *next* frame,
 gated on the transcript's size/mtime so it only recomputes when sources changed. So this
-frame shows the previous result (first-ever frame: nothing). Cache line (twelve fields):
-`T <sid> <session_tokens> <subagent_tokens> <main_size> <main_mtime> <sub_size> <sub_mtime> <agents_top> <agents_gone> <reused> <wf_mtime>`;
+frame shows the previous result (first-ever frame: nothing). Cache line (thirteen fields):
+`T <sid> <session_tokens> <subagent_tokens> <main_size> <main_mtime> <sub_size> <sub_mtime> <agents_top> <agents_gone> <reused> <wf_mtime> <formula>`;
 subagent transcripts are summed from `<transcript without extension>/subagents/**/agent-*.jsonl`.
-**`_sum_inout` dedups by `.message.id`** — CC writes one JSONL row per content block, each
-repeating the same message-level usage, so a naive per-row sum over-counts (~10x on real
-logs). The rewrite is single-flighted by an `mkdir` lock (stale-stolen after 30s) and prunes
-`T`-lines of eight or twelve fields whose `main_mtime` is older than `RL_REG_TTL` so the file can't grow unbounded
-(eight-field lines are the ones written before the agent counts; other shapes are kept verbatim).
+**`_sum_inout` counts each `.message.id` once, at its MAX `input_tokens` and MAX `output_tokens`** — CC writes one
+JSONL row per content block, each repeating the message-level usage, so a naive per-row sum over-counts (~10x on real
+logs); and subagent/Workflow transcripts also hold intermediate streaming snapshots of one id whose first row carries a
+partial `output_tokens` (2–16 vs 139–1101 at the end), so keeping the first row undercounted the `⊂` total 5x–48x
+(change `token-sum-max-per-message`). `<formula>` is `TOK_FORMULA` (`tf2`): a line without it was summed by the old
+first-row rule, so the gate treats it as a miss and recomputes it once, even for a finished session whose files never
+change again. The rewrite is single-flighted by an `mkdir` lock (stale-stolen after 30s) and prunes
+`T`-lines of eight, twelve or thirteen fields whose `main_mtime` is older than `RL_REG_TTL` so the file can't grow unbounded
+(eight-field lines are the ones written before the agent counts, twelve-field ones before the formula tag; other shapes
+are kept verbatim).
 
 The same recompute counts the session's agents for the summary line, so the frame never lists transcript files itself
 (0.2 ms at 6 agents, 6.9 ms at 128): `agents_top` = `agent-*.jsonl` files directly in `subagents/`; `agents_gone` =

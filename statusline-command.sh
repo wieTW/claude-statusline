@@ -96,7 +96,7 @@ collect_status     # git×3 + effort scan collected concurrently, blocking until
 read_theme         # the theme/width jobs are long done by now (covered by the two steps above), zero wait
 read_width
 reconcile_read     # reap the reconcile job: adopt the freshest used% any session has seen for this window (numeric-guarded)
-read_tokens        # read this session's cached token totals and agent counts (agents_top / agents_gone / reused, twelve-field
+read_tokens        # read this session's cached token totals and agent counts (agents_top / agents_gone / reused, thirteen-field
                    # line; tiny file, builtins only; the heavy sum and the counting run only in the bg job above)
 read_quota_field   # alternate-billing quota (one tiny file; returns immediately unless SL_QUOTA_MATCH is set and matches)
 read_sub_state     # this session's panel classes for the summary line (~/.claude/sl-subagents/<session_id>, written by
