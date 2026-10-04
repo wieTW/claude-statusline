@@ -1402,18 +1402,19 @@ printf '06-07 19:38\n' > "$LMF"   # restore baseline
 echo "── W. TOKENS: cumulative in+out, subagent ⊂ only when >0, foreground reads cache (never blocks)"
 # Seed the token cache with the transcript's REAL size/mtime so the detached bg job hits its gate (sources unchanged →
 # no recompute) and the seeded token VALUES are preserved; this makes the assertions deterministic despite the bg job.
-# The seeds are twelve-field lines (no subagents, no counts, no Workflow snapshot directory → "0 0 0 0" after the
-# signature): an eight-field line no longer passes the gate, so its values would be recomputed under the frame.
+# The seeds are thirteen-field lines (no subagents, no counts, no Workflow snapshot directory → "0 0 0 0" after the
+# signature, then the formula tag tf2): an eight-field or an untagged twelve-field line no longer passes the gate, so its
+# values would be recomputed under the frame.
 TKC="$FAKE_HOME/.claude/sl-tokens-cache"
 TSZ=$(stat -f '%z' "$TP" 2>/dev/null); TMT=$(stat -f '%m' "$TP" 2>/dev/null)
-printf 'T sl-selftest 562000 0 %s %s 0 0 0 0 0 0\n' "$TSZ" "$TMT" > "$TKC"      # W1: session-only → 562k, no ⊂
+printf 'T sl-selftest 562000 0 %s %s 0 0 0 0 0 0 tf2\n' "$TSZ" "$TMT" > "$TKC"      # W1: session-only → 562k, no ⊂
 w1=$(run 200 "$J" | nocol)
 case "$w1" in *"⊂"*) echo "  ★ FAIL W1 ⊂ shown with zero subagent: [$w1]"; fail=1 ;;
   *"562k"*) echo "  W1 session-only 562k, no ⊂ OK" ;; *) echo "  ★ FAIL W1 expected 562k: [$w1]"; fail=1 ;; esac
-printf 'T sl-selftest 562000 1100000 %s %s 0 0 0 0 0 0\n' "$TSZ" "$TMT" > "$TKC"  # W2: subagent>0 → 562k ⊂1.1M
+printf 'T sl-selftest 562000 1100000 %s %s 0 0 0 0 0 0 tf2\n' "$TSZ" "$TMT" > "$TKC"  # W2: subagent>0 → 562k ⊂1.1M
 w2=$(run 200 "$J" | nocol)
 case "$w2" in *"562k"*"⊂1.1M"*) echo "  W2 session 562k + subagent ⊂1.1M OK" ;; *) echo "  ★ FAIL W2 expected 562k ⊂1.1M: [$w2]"; fail=1 ;; esac
-printf 'T sl-selftest 950 0 %s %s 0 0 0 0 0 0\n' "$TSZ" "$TMT" > "$TKC"           # W3: fmt_tok sub-1000 raw
+printf 'T sl-selftest 950 0 %s %s 0 0 0 0 0 0 tf2\n' "$TSZ" "$TMT" > "$TKC"           # W3: fmt_tok sub-1000 raw
 w3=$(run 200 "$J" | nocol)
 case "$w3" in *"950"*) echo "  W3 sub-1000 raw count OK" ;; *) echo "  ★ FAIL W3 expected raw 950: [$w3]"; fail=1 ;; esac
 rm -f "$TKC"                                                              # W4: no cache → token segment omitted, frame still one line
@@ -1719,7 +1720,7 @@ xdedup=$(printf '%s\n' \
   | ( . "$SL/lib/collect.sh"; _sum_inout ))
 case "$xdedup" in 135) echo "  X dedup by message.id → 135 (not 165) OK" ;; *) echo "  ★ FAIL X expected 135 got [$xdedup]"; fail=1 ;; esac
 
-echo "── X2. tokens_update prunes eight- and twelve-field T-lines whose main_mtime is older than RL_REG_TTL, exact-matches sid, keeps other shapes"
+echo "── X2. tokens_update prunes eight-, twelve- and thirteen-field T-lines whose main_mtime is older than RL_REG_TTL, exact-matches sid, keeps other shapes"
 # HOME=FAKE_HOME so TOKENS_CACHE resolves into the sandbox, NOT the real ~/.claude cache. 'ancient' mtime=1 → pruned;
 # 'fresh' mtime=now → kept; 'xupd' has no seeded line → gate misses → the rewrite path (the code under test) runs.
 NOWX=$(date +%s)
@@ -1729,28 +1730,29 @@ xp=$(cat "$TKC" 2>/dev/null); xok=1
 case "$xp" in *"T ancient"*) echo "  ★ FAIL X2 stale 'ancient' line not pruned: [$xp]"; fail=1; xok=0 ;; esac
 case "$xp" in *"T fresh "*) ;; *) echo "  ★ FAIL X2 'fresh' line wrongly dropped: [$xp]"; fail=1; xok=0 ;; esac
 case "$xp" in *"T xupd "*) ;; *) echo "  ★ FAIL X2 own line not written: [$xp]"; fail=1; xok=0 ;; esac
-# The spec example, cutoff 1718395200 (= 1719000000 - 604800): this session's old line is replaced by one fresh twelve-field
-# line appended last, the stale twelve-field sess-old and the stale eight-field sess-legacy are pruned, the live peers of
-# both shapes stay, and lines of any other shape (a five-field and a ten-field T line, a non-T line) are kept verbatim even
+# The spec example, cutoff 1718395200 (= 1719000000 - 604800): this session's old line is replaced by one fresh thirteen-field
+# line appended last, the stale thirteen-field sess-new-old, twelve-field sess-old and eight-field sess-legacy are pruned, the
+# live peers of all three shapes stay, and lines of any other shape (a five-field and a ten-field T line, a non-T line) are kept verbatim even
 # though field 6 of the ten-field one is old.
 printf '%s\n' 'T sess-1 1 1 1 1 1 1 0 0 0 0' 'T sess-old 100 0 10 1718000000 0 0 0 0 0 0' 'T sess-live 200 0 10 1718900000 0 0 1 0 0 0' \
+  'T sess-new-old 100 0 10 1718000000 0 0 0 0 0 0 tf2' 'T sess-new-live 200 0 10 1718900000 0 0 1 0 0 0 tf2' \
   'T sess-legacy 300 0 10 1718000000 0 0' 'T sess-legacy-live 400 0 10 1718900000 0 0' 'T sess-odd 1 2 3' \
   'T sess-ten 1 2 3 1 5 6 7 8' '# not a T line' > "$TKC"
 ( export HOME="$FAKE_HOME"; . "$SL/lib/collect.sh"; tokens_update "$TP" sess-1 1719000000 )
 x2keep=$(grep -v '^T sess-1 ' "$TKC" 2>/dev/null)
-x2want=$(printf '%s\n' 'T sess-live 200 0 10 1718900000 0 0 1 0 0 0' 'T sess-legacy-live 400 0 10 1718900000 0 0' 'T sess-odd 1 2 3' \
+x2want=$(printf '%s\n' 'T sess-live 200 0 10 1718900000 0 0 1 0 0 0' 'T sess-new-live 200 0 10 1718900000 0 0 1 0 0 0 tf2' 'T sess-legacy-live 400 0 10 1718900000 0 0' 'T sess-odd 1 2 3' \
   'T sess-ten 1 2 3 1 5 6 7 8' '# not a T line')
 [ "$x2keep" = "$x2want" ] || { printf '  ★ FAIL X2 spec example: peers left after the rewrite:\n%s\n  want:\n%s\n' "$x2keep" "$x2want"; fail=1; xok=0; }
 x2own=$(grep '^T sess-1 ' "$TKC" 2>/dev/null)
-[ "$(printf '%s\n' "$x2own" | grep -c .)" = 1 ] && [ "$(printf '%s' "$x2own" | awk '{print NF}')" = 12 ] && [ "$(tail -n 1 "$TKC")" = "$x2own" ] \
-  || { echo "  ★ FAIL X2 spec example: this session's line is not one fresh twelve-field line appended last: [$x2own]"; fail=1; xok=0; }
-[ "$xok" = 1 ] && echo "  X2 prune stale + keep fresh + write own line; spec example: stale 8/12-field peers pruned, live kept, other shapes verbatim OK"
+[ "$(printf '%s\n' "$x2own" | grep -c .)" = 1 ] && [ "$(printf '%s' "$x2own" | awk '{print NF}')" = 13 ] && [ "$(tail -n 1 "$TKC")" = "$x2own" ] \
+  || { echo "  ★ FAIL X2 spec example: this session's line is not one fresh thirteen-field line appended last: [$x2own]"; fail=1; xok=0; }
+[ "$xok" = 1 ] && echo "  X2 prune stale + keep fresh + write own line; spec example: stale 8/12/13-field peers pruned, live kept, other shapes verbatim OK"
 rm -f "$TKC" "$TKC".* 2>/dev/null; rm -rf "$TKC".lock 2>/dev/null
 
 # ── Agent and reuse counts in the token cache (X3-X6, CNT, RU, RU2) ──────────────────────────────────────────────────────
 # Change subagent-summary-resumable-gone-reused: the detached recompute also counts the session's agents and SendMessage
-# reuses, and this session's cache line grows to twelve fields:
-#   T <sid> <session_tokens> <subagent_tokens> <main_size> <main_mtime> <sub_size> <sub_mtime> <agents_top> <agents_gone> <reused> <wf_mtime>
+# reuses, and this session's cache line grows to twelve fields; change token-sum-max-per-message appends the formula tag:
+#   T <sid> <session_tokens> <subagent_tokens> <main_size> <main_mtime> <sub_size> <sub_mtime> <agents_top> <agents_gone> <reused> <wf_mtime> tf2
 # Every call below runs tokens_update synchronously in its own fake HOME ($TKH), so no detached job of another section can
 # touch these lines. A fixture session is $TKS/<name>.jsonl (the main transcript) plus $TKS/<name>/ (its session directory:
 # subagents/ and workflows/).
@@ -1781,7 +1783,7 @@ tkresult() {  # $1=tool_use id $2=toolUseResult JSON → the user line that answ
 TKRES='{"success":true,"message":"Resuming agent a012345","resumedAgentId":"a0123456789abcdef"}'
 tkfields() { awk '{print NF}'; }   # stdin=a line → its field count
 
-echo "── X3. TOKEN CACHE: tokens_update writes twelve canonical fields; read_tokens adopts only canonical counts, stderr empty"
+echo "── X3. TOKEN CACHE: tokens_update writes twelve canonical fields plus the formula tag; read_tokens adopts only canonical counts, stderr empty"
 x3bad=0; tkreset
 tksess s3
 for x3p in "subagents/agent-$A1.jsonl" "subagents/agent-$A2.jsonl" "subagents/agent-$A3.jsonl" "subagents/workflows/$R1/agent-$W1.jsonl" \
@@ -1791,10 +1793,10 @@ touch -t 202406141200.00 "$TKS/s3/workflows"   # a known snapshot-directory mtim
 tku "$TKS/s3.jsonl" sess-1
 x3sig=$(find "$TKS/s3/subagents" -type f -name 'agent-*.jsonl' -exec stat -f '%z %m' {} + | awk '{s+=$1; if ($2+0>m+0) m=$2} END{print s+0, m+0}')
 # session 15 + 3 x 27 = 96; subagents 5 transcripts x 2 = 10; agents_top 3, agents_gone 2, reused 3
-x3want="T sess-1 96 10 $(stat -f '%z %m' "$TKS/s3.jsonl") $x3sig 3 2 3 $(stat -f %m "$TKS/s3/workflows")"
+x3want="T sess-1 96 10 $(stat -f '%z %m' "$TKS/s3.jsonl") $x3sig 3 2 3 $(stat -f %m "$TKS/s3/workflows") tf2"
 x3got=$(tkline sess-1)
 [ "$x3got" = "$x3want" ] || { echo "  ★ FAIL X3 written line [$x3got], want [$x3want]"; x3bad=1; }
-[ "$(printf '%s' "$x3got" | tkfields)" = 12 ] || { echo "  ★ FAIL X3 written line has $(printf '%s' "$x3got" | tkfields) fields, want 12"; x3bad=1; }
+[ "$(printf '%s' "$x3got" | tkfields)" = 13 ] || { echo "  ★ FAIL X3 written line has $(printf '%s' "$x3got" | tkfields) fields, want 13"; x3bad=1; }
 for x3n in 3 4 5 6 7 8 9 10 11 12; do
   x3v=$(tkf sess-1 "$x3n")
   case "$x3v" in 0) ;; [1-9]*) case "$x3v" in *[!0-9]*) x3v=bad ;; esac ;; *) x3v=bad ;; esac
@@ -1820,7 +1822,7 @@ x3g=$(x3rd "T sess-r 5 6 1 2 3 4 7 08 2 9"); [ "$x3g" = "5 6 | 7 0 2" ] \
   || { echo "  ★ FAIL X3 reader, counts judged one by one (7 08 2): [$x3g], want [5 6 | 7 0 2]"; x3bad=1; }
 x3g=$(x3rd "T other 5 6 1 2 3 4 7 7 7 9"); [ "$x3g" = "  | 0 0 0" ] \
   || { echo "  ★ FAIL X3 reader, another session's line: [$x3g], want [  | 0 0 0] (both totals empty)"; x3bad=1; }
-[ "$x3bad" -eq 0 ] && echo "  X3 twelve canonical fields (96 10 sig 3 2 3 wf_mtime); reader adopts 3/0/1234567890, reads 08/x/11 digits/-1/+1/absent as 0, stderr empty OK" || fail=1
+[ "$x3bad" -eq 0 ] && echo "  X3 twelve canonical fields + tf2 (96 10 sig 3 2 3 wf_mtime tf2); reader adopts 3/0/1234567890, reads 08/x/11 digits/-1/+1/absent as 0, stderr empty OK" || fail=1
 
 echo "── X4. GATE: the signature includes the Workflow snapshot directory mtime; an eight-field line recomputes; the lock is released"
 x4bad=0; tkreset
@@ -1842,13 +1844,13 @@ tku "$TKS/s4.jsonl" sess-4
 [ "$(tkf sess-4 3)" = 15 ] && [ "$(tkf sess-4 10)" = 2 ] && [ "$(tkf sess-4 12)" = "$(stat -f %m "$TKS/s4/workflows")" ] \
   || { echo "  ★ FAIL X4(b) a new snapshot did not recompute: [$(tkline sess-4)], want session 15, agents_gone 2, wf_mtime $(stat -f %m "$TKS/s4/workflows")"; x4bad=1; }
 [ ! -e "$TKF.lock" ] || { echo "  ★ FAIL X4(b) lock left behind after the rewrite"; x4bad=1; }
-# (c) an eight-field line whose eight-field signature still matches the files is recomputed into twelve fields
+# (c) an eight-field line whose eight-field signature still matches the files is recomputed into thirteen fields
 awk '$1=="T" && $2=="sess-4" {print $1,$2,777777,$4,$5,$6,$7,$8; next} {print}' "$TKF" > "$TKF.t" && mv "$TKF.t" "$TKF"
 tku "$TKS/s4.jsonl" sess-4
-[ "$(tkline sess-4 | tkfields)" = 12 ] && [ "$(tkf sess-4 3)" = 15 ] \
+[ "$(tkline sess-4 | tkfields)" = 13 ] && [ "$(tkf sess-4 3)" = 15 ] \
   || { echo "  ★ FAIL X4(c) an eight-field line was kept instead of recomputed: [$(tkline sess-4)]"; x4bad=1; }
 [ ! -e "$TKF.lock" ] || { echo "  ★ FAIL X4(c) lock left behind"; x4bad=1; }
-[ "$x4bad" -eq 0 ] && echo "  X4 unchanged twelve-field signature kept (lock released); new snapshot alone recomputes gone + wf_mtime; eight-field line recomputed OK" || fail=1
+[ "$x4bad" -eq 0 ] && echo "  X4 unchanged thirteen-field signature kept (lock released); new snapshot alone recomputes gone + wf_mtime; eight-field line recomputed OK" || fail=1
 
 echo "── X5. DATA SOURCES: <transcript without extension>/workflows/ is the snapshot directory; missing directories count 0; one line"
 x5bad=0; tkreset
@@ -1889,6 +1891,46 @@ tku "$TKS/x6.jsonl" sess-x6
 [ "$(tkf sess-x6 3)" = 150 ] || { echo "  ★ FAIL X6 session total [$(tkf sess-x6 3)], want 150 (not 1500)"; x6bad=1; }
 [ "$(tkf sess-x6 11)" = 1 ] || { echo "  ★ FAIL X6 reused [$(tkf sess-x6 11)], want 1"; x6bad=1; }
 [ "$x6bad" -eq 0 ] && echo "  X6 msg_abc x10 → session total 150, reused 1 OK" || fail=1
+
+echo "── X7. MAX PER MESSAGE: streaming snapshots of one message.id count its largest usage; an old-formula cache line recomputes"
+# Claude Code writes intermediate streaming snapshots of one message into subagent and Workflow transcripts: the first row of
+# an id can carry output_tokens 2 and a later row 500. Each id counts the max input_tokens and the max output_tokens over its
+# rows, whatever their order; a row with no id still counts as it is. Change token-sum-max-per-message.
+x7bad=0; tkreset
+x7rows() {  # stdout: mA (10 in, 2 out) then (10 in, 500 out); mB (20, 700) then (25, 3); one row with no id (1, 1) → 510 + 725 + 2
+  printf '%s\n' \
+    '{"type":"assistant","message":{"id":"mA","usage":{"input_tokens":10,"output_tokens":2}}}' \
+    '{"type":"assistant","message":{"id":"mA","usage":{"input_tokens":10,"output_tokens":500}}}' \
+    '{"type":"assistant","message":{"id":"mB","usage":{"input_tokens":20,"output_tokens":700}}}' \
+    '{"type":"assistant","message":{"id":"mB","usage":{"input_tokens":25,"output_tokens":3}}}' \
+    '{"type":"assistant","message":{"usage":{"input_tokens":1,"output_tokens":1}}}'
+}
+x7a=$(x7rows | ( . "$SL/lib/collect.sh"; _sum_inout ))
+[ "$x7a" = 1237 ] || { echo "  ★ FAIL X7(a) _sum_inout [$x7a], want 1237 (510 + 725 + 2; first row per id gives 734)"; x7bad=1; }
+# (b) through tokens_update: the same rows as the main transcript and as one agent transcript
+x7rows > "$TKS/s7.jsonl"; mkdir -p "$TKS/s7/subagents"; x7rows > "$TKS/s7/subagents/agent-$A1.jsonl"
+tku "$TKS/s7.jsonl" sess-7
+[ "$(tkf sess-7 3 4)" = "1237 1237" ] \
+  || { echo "  ★ FAIL X7(b) session/subagent totals [$(tkf sess-7 3 4)], want [1237 1237]"; x7bad=1; }
+# (c) a twelve-field line (written by the first-row formula) whose signature still matches the files is recomputed once,
+#     and the rewritten line carries the formula tag, so the next unchanged frame keeps it
+awk '$1=="T" && $2=="sess-7" {$3=777777; NF=12} {print}' "$TKF" > "$TKF.t" && mv "$TKF.t" "$TKF"
+tku "$TKS/s7.jsonl" sess-7
+[ "$(tkf sess-7 3)" = 1237 ] && [ "$(tkline sess-7 | tkfields)" = 13 ] && [ "$(tkf sess-7 13)" = tf2 ] \
+  || { echo "  ★ FAIL X7(c) an old-formula twelve-field line was kept instead of recomputed: [$(tkline sess-7)]"; x7bad=1; }
+awk '$1=="T" && $2=="sess-7" {$3=777777} {print}' "$TKF" > "$TKF.t" && mv "$TKF.t" "$TKF"
+tku "$TKS/s7.jsonl" sess-7
+[ "$(tkf sess-7 3)" = 777777 ] || { echo "  ★ FAIL X7(c) a current-formula line with an unchanged signature was recomputed: [$(tkline sess-7)]"; x7bad=1; }
+[ ! -e "$TKF.lock" ] || { echo "  ★ FAIL X7 lock left behind"; x7bad=1; }
+# (d) a main-transcript row whose count is not a number adds nothing and does not blank the rest: the per-id map must not
+#     store it for the final sum (it would fail there and take the session total and reused down with it)
+{ x7rows; printf '%s\n' '{"type":"assistant","message":{"id":"mC","usage":{"input_tokens":"5","output_tokens":3}}}' \
+    '{"type":"assistant","message":{"id":"mA","usage":{"input_tokens":10,"output_tokens":[1]}}}'
+  tksend toolu_x7; tkresult toolu_x7 "$TKRES"; } > "$TKS/s7d.jsonl"
+tku "$TKS/s7d.jsonl" sess-7d
+[ "$(tkf sess-7d 3)" = 1264 ] && [ "$(tkf sess-7d 11)" = 1 ] \
+  || { echo "  ★ FAIL X7(d) non-numeric counts: [$(tkline sess-7d)], want session 1264 (1237 + 27) and reused 1"; x7bad=1; }
+[ "$x7bad" -eq 0 ] && echo "  X7 per-id max (2 then 500 counts 500) in _sum_inout, main and agent totals; old twelve-field line recomputed once OK" || fail=1
 
 echo "── CNT. AGENT COUNTS: agents_top = top-level agent-*.jsonl files; agents_gone = workers of ended runs with no top-level file"
 cntbad=0
