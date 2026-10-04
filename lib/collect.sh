@@ -713,7 +713,7 @@ read_tokens() {
 #   SL_QUOTA_DIR     where the pre-rendered per-model text lives
 #
 # The percentage is NOT computed here. Whatever fetches it writes the finished
-# string per model, because a ~26ms frame has no room to parse anything, and
+# string per model, because a ~30ms frame has no room to parse anything, and
 # because every session must render the identical number.
 read_quota_field() {
     quota_label=""; quota_pct=""; quota_sev=""; quota_at=""

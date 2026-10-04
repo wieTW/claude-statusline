@@ -10,7 +10,7 @@ macOS · stock bash 3.2 · <code>jq</code> is the only dependency · ~26&nbsp;ms
   <img src="https://img.shields.io/badge/platform-macOS-111111?logo=apple&logoColor=white" alt="Platform: macOS">
   <img src="https://img.shields.io/badge/bash-3.2_stock-4EAA25?logo=gnubash&logoColor=white" alt="Runs on the stock macOS bash 3.2 — nothing to upgrade">
   <img src="https://img.shields.io/badge/dependency-jq_only-5A6AB1" alt="jq is the only dependency">
-  <img src="https://img.shields.io/badge/render-~26ms%2Fframe-1971c2" alt="About 26 milliseconds per frame">
+  <img src="https://img.shields.io/badge/render-~30ms%2Fframe-1971c2" alt="About 30 milliseconds per frame">
 </p>
 
 <p align="center"><img src="assets/demo.svg" alt="Animated demo — one session across an afternoon: calm at first, then burning fast (a yellow ↘58m appears on the 5h quota), then the red ↘21m alarm: dry in 21 minutes, reset still 1h10m away"></p>
@@ -136,7 +136,7 @@ decoration:
   rendering never waits.
 - **Budget-aware context red-line** — 80% on 200k-class models but 92% on 1M models, so a
   half-empty 1M window is never falsely flagged.
-- **~26 ms a frame** — every slow lookup (jq, git ×3, theme, width) runs concurrently.
+- **~30 ms a frame** — every slow lookup (jq, git ×3, theme, width) runs concurrently.
 - **Never wraps** — segments shrink, then drop, in a fixed 14-step order; path and context %
   survive down to a 2-column terminal:
 
