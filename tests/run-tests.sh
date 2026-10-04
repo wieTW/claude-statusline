@@ -28,17 +28,21 @@ printf '{"type":"user","message":{"role":"user","content":"<local-command-stdout
 # "branch only, no dirty, no diffstat" segment. Using the live repo ($SL) would make the segment width track this
 # checkout's uncommitted diff, flaking name-budget asserts (e.g. J) whenever the working tree is dirty.
 GREPO="$WORK/grepo"; git init -q "$GREPO" >/dev/null 2>&1 || mkdir -p "$GREPO"
+# A pinned build is a copy of statusline-command.sh and lib/ at a commit, taken from git, or from an override directory (a tree
+# holding statusline-command.sh and lib/) when one is set, and always copied under $WORK, so every run of it goes through a path
+# the T4 self-audit sees.
+pin_base() {  # $1=commit $2=override directory ("" = none) $3=destination → rc 0 when the three files landed
+  mkdir -p "$3"
+  if [ -n "$2" ]; then cp -R "$2/statusline-command.sh" "$2/lib" "$3/" 2>/dev/null
+  else git -C "$SL" archive "$1" statusline-command.sh lib 2>/dev/null | tar -x -C "$3" 2>/dev/null; fi
+  [ -f "$3/statusline-command.sh" ] && [ -f "$3/lib/collect.sh" ] && [ -f "$3/lib/render.sh" ]
+}
 # The build before change subagent-summary-resumable-gone-reused ("the base build"), for the checks its spec states against
-# that build: the RU session totals, the SUB6 recompute process counts and the SUB8 boundary frames. It comes from git at the
-# pinned commit below, or from SL_BASE_DIR when that is set (a tree holding statusline-command.sh and lib/), and it is always
-# copied to $WORK/base, so every run of it goes through a path the T4 self-audit sees. Re-pin it only on purpose: those
-# checks exist to show that this change left the session line and the recompute's processes as they were.
+# that build: the RU session totals, the SUB6 recompute process counts and the SUB8 boundary frames. Pinned at the commit below,
+# or SL_BASE_DIR when that is set, copied to $WORK/base. Re-pin it only on purpose: those checks exist to show that this change
+# left the session line and the recompute's processes as they were.
 SUBBASE_REV=df20a38
-mkdir -p "$WORK/base"
-if [ -n "${SL_BASE_DIR:-}" ]; then cp -R "$SL_BASE_DIR/statusline-command.sh" "$SL_BASE_DIR/lib" "$WORK/base/" 2>/dev/null
-else git -C "$SL" archive "$SUBBASE_REV" statusline-command.sh lib 2>/dev/null | tar -x -C "$WORK/base" 2>/dev/null; fi
-SUBBASE_OK=no
-[ -f "$WORK/base/statusline-command.sh" ] && [ -f "$WORK/base/lib/collect.sh" ] && [ -f "$WORK/base/lib/render.sh" ] && SUBBASE_OK=yes
+SUBBASE_OK=no; pin_base "$SUBBASE_REV" "${SL_BASE_DIR:-}" "$WORK/base" && SUBBASE_OK=yes
 
 # Pull EDGE_PAD / JGAP from the script so the asserts track the real config instead of hardcoding 3 / 2.
 EDGE_PAD=$(sed -n 's/^EDGE_PAD=\([0-9][0-9]*\).*/\1/p' "$SL/statusline-command.sh"); EDGE_PAD=${EDGE_PAD:-3}
