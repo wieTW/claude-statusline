@@ -149,29 +149,18 @@ fmt_dur() {   # $1=seconds (non-negative integer) → _dur="1D3H"/"2H2m"/"5m"
     else _dur="${m}m"; fi
 }
 
-# Seconds-precision duration formatter for the API-time primary (fmt_dur is minute-grained; API work is often sub-minute).
-# <60s → "<s>s" (incl. "0s" for a sub-second ms that still passed the -gt 0 guard); <1h → "<m>m<s>s" ("3m45s", "1m0s", "59m59s");
-# >=1h delegates to fmt_dur so the "1H15m"/"1D3H" forms are byte-identical to the session-duration primary. Writes _dur. fmt_dur untouched.
-fmt_dur_s() {   # $1=seconds (non-negative integer) → _dur="45s"/"3m45s"/"1H15m"
-    local s=$1
-    if [ "$s" -lt 60 ]; then _dur="${s}s"
-    elif [ "$s" -lt 3600 ]; then _dur="$(( s / 60 ))m$(( s % 60 ))s"
-    else fmt_dur "$s"; fi
-}
-
 # Elapsed time of a subagent task (subagent-status-line.sh's elapsed cell): under a minute in whole seconds ("45s", "0s"),
-# from 60 s on fmt_dur's minute-grained forms ("12m", "1H15m", "1D3H"). Separate from fmt_dur_s, whose sub-hour form
-# carries seconds ("3m45s"), and leaves both existing formatters untouched. Writes _dur.
+# from 60 s on fmt_dur's minute-grained forms ("12m", "1H15m", "1D3H"). Leaves fmt_dur untouched. Writes _dur.
 fmt_elapsed() {   # $1=seconds (non-negative integer) → _dur="45s"/"12m"/"1H15m"
     if [ "$1" -lt 60 ]; then _dur="${1}s"; else fmt_dur "$1"; fi
 }
 
-# Usability gate for the two cost.*_ms fields, mirroring ctx_aligned_pct's: jq's tostring erases the JSON type, so a
+# Usability gate for cost.total_duration_ms (the time segment's primary), mirroring ctx_aligned_pct's: jq's tostring erases the JSON type, so a
 # string-typed "0900000" arrives verbatim and bash reads the leading zero as OCTAL — either aborting the expression with
 # "value too great for base" (the error text lands on the statusline's stderr) or, for a legal octal literal like
 # "04521000", silently formatting the wrong duration. Digits only (which also rejects "-5000" and "12a"), at most 15
-# digits (the same 64-bit headroom rule as ctx_aligned_pct), and positive once read as DECIMAL; both call sites then
-# divide with the same 10# prefix. A rejected value falls through the existing three-level chain, exactly as an absent
+# digits (the same 64-bit headroom rule as ctx_aligned_pct), and positive once read as DECIMAL; the call site then
+# divides with the same 10# prefix. A rejected value falls through to the clock fallback, exactly as an absent
 # or <=0 field always has, so no new output path is introduced.
 _ms_ok() {   # $1=candidate cost.*_ms value → rc 0 when it is usable as a positive decimal millisecond count
     case "$1" in ''|*[!0-9]*) return 1 ;; esac
@@ -454,28 +443,26 @@ build_left() {
             fi
             ;;
     esac
-    # Time-segment PRIMARY text: a THREE-LEVEL fallback chain, all REPLACING the absolute last-prompt clock.
-    #   1. cost.total_api_duration_ms (>0): cumulative API-wait/"thinking" ms — the time Claude spent producing responses this session,
-    #      EXCLUDING idle and EXCLUDING local tool execution — formatted seconds-grained by fmt_dur_s ("3m45s"). Closest available proxy
-    #      for "how long did Claude actually think", so it takes precedence over wall-clock.
-    #   2. else cost.total_duration_ms (>0): session wall-clock since start (idle included), formatted by fmt_dur ("1H15m").
-    #   3. else the legacy "HH:MM" / "MM-DD HH:MM" clock label (older CC without either cost field) — backward compatible, and the path
+    # Time-segment PRIMARY text: a TWO-LEVEL fallback chain, both REPLACING the absolute last-prompt clock.
+    #   1. cost.total_duration_ms (>0): the session's wall-clock age since start (idle included), formatted by fmt_dur ("23H19m").
+    #   2. else the legacy "HH:MM" / "MM-DD HH:MM" clock label (older CC without the field) — backward compatible, and the path
     #      the test suite's no-cost frames exercise.
-    # Levels 1 and 2 both land in dur_str so the segment-emit guard, the (Δ) delta logic, and the clock-fallback branch below are shared.
+    # cost.total_api_duration_ms is deliberately NOT shown: CC sums it over the main conversation and every subagent and Workflow
+    # worker, parallel ones included, so it can exceed the elapsed time and is not the session's age. (collect.sh still reads it
+    # as the rate-limit sync's freshness counter.) Level 1 lands in dur_str so the segment-emit guard, the (Δ) delta logic, and
+    # the clock-fallback branch below are shared.
     dur_str=""
-    if _ms_ok "$api_ms"; then
-        fmt_dur_s "$(( 10#$api_ms / 1000 ))"; dur_str="$_dur"
-    elif _ms_ok "$dur_ms"; then
+    if _ms_ok "$dur_ms"; then
         fmt_dur "$(( 10#$dur_ms / 1000 ))"; dur_str="$_dur"
     fi
-    # Render "<primary> (Δ)": the primary text (API time, session duration, or the clock fallback) is dim; Δ ("how long since the last prompt") is
+    # Render "<primary> (Δ)": the primary text (session duration, or the clock fallback) is dim; Δ ("how long since the last activity") is
     # colored as a prompt-cache-freshness signal (thresholds = the two real cache TTLs, see LASTMSG_WARN/STALE in statusline-command.sh).
     # Δ under a minute is hidden. The text is honest elapsed time; only the Δ color encodes the cache read — the script can't see CC's
     # real cache state, so it won't claim one in words.
-    # Cross-day correctness applies ONLY to the clock fallback (reached only when BOTH cost duration fields are unavailable): lm_epoch is a
+    # Cross-day correctness applies ONLY to the clock fallback (reached only when cost.total_duration_ms is unavailable): lm_epoch is a
     # UTC Unix time but the stored "HH:MM" label is LOCAL, so a prompt from a prior local calendar day would be misread as today; when
-    # lm_epoch and now fall on DIFFERENT local days, prepend the local date ("MM-DD HH:MM"). Both duration primaries (API time, session
-    # duration) are elapsed spans, not wall clocks, so they need no such fix. The comparison is a
+    # lm_epoch and now fall on DIFFERENT local days, prepend the local date ("MM-DD HH:MM"). The session-duration primary is an
+    # elapsed span, not a wall clock, so it needs no such fix. The comparison is a
     # calendar-DAY difference (not a fixed 24h age): a 23:50 prompt rendered at 00:10 next day is cross-day at Δ=20m. The local date is
     # resolved with `date -r <epoch>` (BSD/macOS, same family as the script's stat -f), so DST is handled with no manual offset math. The
     # date fork only runs inside the Δ>=60 + clock-fallback branch, keeping the common path fork-free. (Deliberate: design.md's "Δ>=1h
@@ -484,8 +471,8 @@ build_left() {
     if [ -n "$last_msg" ] || [ -n "$dur_str" ]; then
         local lm_delta="" lm_col="" lm_primary="$dur_str"
         if [ -n "$lm_epoch" ]; then
-            # (Δ) measures idle since the turn's last activity, not age since the prompt: anchor on act_epoch
-            # (transcript mtime ≈ turn end ≈ last cache refresh; written by collect.sh) when it's a valid epoch,
+            # (Δ) measures idle since the session's last activity, not age since the prompt: anchor on act_epoch
+            # (newest mtime of the main, subagent and Workflow worker transcripts ≈ last request; written by collect.sh) when it's a valid epoch,
             # else fall back to lm_epoch (prompt submit) so a render without a usable transcript reproduces the
             # pre-change behavior. The clock-fallback label and cross-day prefix below still use lm_epoch.
             local delta_epoch="$act_epoch"
