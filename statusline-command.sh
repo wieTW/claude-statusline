@@ -94,7 +94,9 @@ $PATH_CLICK && start_cwdmap_job "$PPID"   # fire-and-forget: publish claude-pid 
 read_peer_ref "$PPID"   # this session's six-hex peer reference (the value Claude Code's own agent listing shows in brackets).
                    # Same $PPID, read in the main shell, for the same reason as the line above. Steady state is two file tests and a
                    # builtin read; when the cache is cold or the registry record is newer than it, this fires a detached derivation
-                   # job for the NEXT frame and this frame renders without a reference (see read_peer_ref in lib/collect.sh).
+                   # job for the NEXT frame. A cold frame renders without a reference; a stale one keeps the cached reference only
+                   # when the record still names the socket it was hashed from, since Claude Code rewrites the record on every
+                   # status change (see read_peer_ref and peer_ref_keep in lib/collect.sh).
 reconcile_start    # cross-session rate-limit sync as a background FD job — its serialized cache read+awk+mv overlaps the git stage below
 collect_status     # git×3 + effort scan collected concurrently, blocking until the slowest job finishes
 read_theme         # the theme/width jobs are long done by now (covered by the two steps above), zero wait

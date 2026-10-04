@@ -103,7 +103,8 @@ agents_gone per file layout, `RU`/`RU2` = reused rules and the agreement with `t
 unchanged, freshness, cost incl. the recompute's processes, the resumable/gone derivation, the boundary against the base
 build pinned at `SUBBASE_REV` or `SL_BASE_DIR`), `PEER` = session peer reference, `OWN` = the session segment omitted when
 the name carries this session's own reference (against the base build pinned at `OWNBASE_REV` or `SL_OWNBASE_DIR`),
-`SET` = no settings file ever written. A failure prints `★ FAIL` and the script exits 1. There is **no
+`KEEP` = the peer reference kept across a registry rewrite that keeps the socket (against the base build pinned at
+`KEEPBASE_REV` or `SL_KEEPBASE_DIR`), `SET` = no settings file ever written. A failure prints `★ FAIL` and the script exits 1. There is **no
 per-test flag**; to isolate a case, read its labeled output or temporarily edit the
 script. The harness is self-locating (`SL=$(cd "$(dirname "$0")/.." …)`) and uses a
 fresh `mktemp` work dir + fake `$HOME`, so it survives directory renames and tmp clears.
@@ -380,11 +381,30 @@ the value is constant for the life of the claude process, so a **detached** job 
 `~/.claude/sl-peer-ref/<claude pid>` and the foreground (`read_peer_ref`) only reads that: two file tests, one `read`
 builtin, one `case` glob, **zero forks** (measured steady-state cost +0.14 ms/frame). One file per pid means no lock and
 no read-modify-write, the same reasoning as the PATH_CLICK map. `$PPID` is read in the **main shell** for the same
-reason as the cwd map — a subshell's own `$PPID` is not claude. The cache is derived data, never authority: when the
-registry record is **newer** than the cache entry the pid has been recycled into a different session, so the entry is
-re-derived instead of shown; that self-correction is why this cache needs no `ps` liveness sweep (the cwd map has no
-other source to fix it and therefore does). Entries are 600 inside a 700 directory (`umask 077`), landed
-write-then-rename so a concurrent frame cannot read a partial value, and pruned at `RL_REG_TTL` (7d).
+reason as the cwd map: a subshell's own `$PPID` is not claude. The cache is derived data, never authority: whenever the
+registry record is **newer** than the cache entry, the frame starts the job and the entry is re-derived; that
+self-correction is why this cache needs no `ps` liveness sweep (the cwd map has no other source to fix it and therefore
+does). Entries are 600 inside a 700 directory (`umask 077`), landed write-then-rename so a concurrent frame cannot read a
+partial value, and pruned at `RL_REG_TTL` (7d).
+
+A newer record does **not** mean a recycled pid. Claude Code rewrites the record in place on every busy/idle switch (2.1.289:
+across one turn only `updatedAt` and `statusUpdatedAt` changed), and when that frame rendered with no reference, a hook name
+carrying its own `[ref]` lost the omission and came back whole at the right edge until the next redraw (seen live 2026-10-04,
+about 44 s). The socket string decides instead, because the reference is a function of it alone. A derived entry is two
+lines, the reference and then the exact socket string it was hashed from (after the 256-byte cap; left out when that string
+holds a line feed); the `-` marker stays one line, and a one-line entry from an older build reads as "no socket recorded".
+On a stale frame `peer_ref_keep` keeps the entry's reference only when it can prove with builtins that the record names that
+same string: line 1 is six hex and line 2 is non-empty; one read of at most `PEER_REG_MAX` (8192) bytes reaches the end of
+the record (a record of exactly 8192 bytes, or one with a NUL, is refused); the record has no backslash; the token
+`"messagingSocketPath"` occurs exactly once; and it is followed by JSON whitespace, a colon, whitespace and a quoted run whose
+first 256 bytes equal line 2. Anything else renders as before the rule, with no reference until the job lands, so a pid reused
+by a session with another socket still never shows the previous reference. The job starts on every stale frame either way,
+and its rewrite is what makes the next frame current again; the frame itself never writes the entry. Cost of the test:
+builtins only, measured +0.17 ms per call with a 634-byte record and +0.31 ms with an 8100-byte one (bound 1 ms, `KEEP-9`);
+a frame whose entry is current never reads the record. The test lives in its own function because bash copies a function
+body on every call: inlined, the steady state measured +0.003..0.006 ms. Records with escapes (a name holding a quote or
+backslash) never pass the test and keep the old one-frame flicker; so does the first stale frame of a session that still
+holds a one-line entry. A torn read that makes the job write `-` is a separate, rarer flicker this rule does not touch.
 
 A derivation that **cannot** succeed is cached too, as a single `-` entry. Without that marker a record which can never yield a
 reference (unparseable, wrong type, field missing, empty value) re-forks a doomed `jq`+`shasum` on **every** frame: it never

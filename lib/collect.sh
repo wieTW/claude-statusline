@@ -850,9 +850,9 @@ tokens_update() {   # $1=transcript_path $2=sid $3=now — detached worker: gate
 
 # The six-hex peer reference Claude Code's own agent listing shows in brackets after a session ("macos-54 [7921c3]"). Showing it on
 # the line is what lets a user read one token aloud and have an orchestrating session name the same pane; nothing else on the line
-# is shared with that listing. It is derived from the per-session registry record Claude Code writes at startup
-# (~/.claude/sessions/<claude pid>.json) as sha256("session:" + .messagingSocketPath) truncated to 6 lowercase hex — verified
-# against every live session on this machine, fixed vector session:/tmp/cc-socks/88429.sock -> 7921c3.
+# is shared with that listing. It is derived from the per-session registry record Claude Code writes at startup and rewrites on
+# every status change (~/.claude/sessions/<claude pid>.json) as sha256("session:" + .messagingSocketPath) truncated to 6 lowercase
+# hex, verified against every live session on this machine, fixed vector session:/tmp/cc-socks/88429.sock -> 7921c3.
 # Two properties shape the code below.
 #  * COST. Deriving it costs jq 3.6ms + shasum 10.5ms on a 26ms frame, and the value is constant for the life of the claude
 #    process, so derivation happens once in a detached job and the frame only reads a per-pid cache with shell builtins (the
@@ -865,15 +865,21 @@ tokens_update() {   # $1=transcript_path $2=sid $3=now — detached worker: gate
 #    instead of re-forking a doomed job every frame; only six-hex values are ever displayed, so that marker cannot reach the line.
 PEER_REG_DIR="$HOME/.claude/sessions"
 PEER_REF_DIR="$HOME/.claude/sl-peer-ref"
-PEER_REG_MAX=8192   # bytes of the registry record a stale frame reads to prove the socket unchanged (about 13x the largest live record)
+PEER_REG_MAX=8192   # bytes of the registry record a stale frame reads to prove the socket unchanged (~13x the largest live record)
 PEER_SOCK_RE=$'"messagingSocketPath"[ \t\n\r]*:[ \t\n\r]*"([^"]*)"'   # the key, JSON whitespace, a colon, the string value
 peer_ref=""      # "" = no reference available; any other value has passed the ^[0-9a-f]{6}$ whitelist
 
 # Foreground: the whole per-frame cost of this feature. Steady state = two file tests, one builtin read and one glob, zero forks.
 # A Claude Code build that writes no registry costs exactly one file test and starts no job (spec "no registry, no background job").
-# The cache is derived data, never authority: a registry record NEWER than the cache entry means this pid has been recycled into a
-# different session, so the entry is ignored and re-derived rather than displayed — showing the previous session's reference would
-# be a confidently wrong answer, which is the one outcome worse than showing none.
+# The cache is derived data, never authority: a registry record NEWER than the cache entry always starts a re-derivation. Newer does
+# not mean another session, though: Claude Code rewrites the record on every busy/idle switch (2.1.289: only updatedAt and
+# statusUpdatedAt change), so the socket string decides. The entry records on line 2 the socket its reference was hashed from, and
+# when the newer record provably names that same string the frame keeps showing the reference (peer_ref_keep) while the job
+# refreshes the entry. Any other newer record (another socket, a one-line entry, a record the builtin test cannot prove) renders
+# with no reference until the job lands: showing another session's reference would be a confidently wrong answer, which is the
+# one outcome worse than showing none. Stale-frame cost of that test: builtins only, at most two lines of the entry and
+# PEER_REG_MAX bytes of the record, measured +0.17 ms per call with a 634-byte record and +0.31 ms with an 8100-byte one (bound
+# 1 ms, test KEEP-9); a frame whose entry is current never reads the record.
 read_peer_ref() {   # $1=claude pid (the caller passes $PPID from the main shell — a subshell's $PPID is not it)
     peer_ref=""
     case "$1" in ''|*[!0-9]*) return 0 ;; esac              # shape gate, zero fork (same posture as sid_persistable)
@@ -892,8 +898,10 @@ read_peer_ref() {   # $1=claude pid (the caller passes $PPID from the main shell
     [ ! -e "$PEER_REF_DIR" ] || [ -d "$PEER_REF_DIR" ] || return 0
     [ ! -L "$cache" ] || return 0
     [ ! -e "$cache" ] || [ -f "$cache" ] || return 0
-    # -nt compares whole seconds here, so a pid recycled into a new session INSIDE the same second as its cache entry was written
-    # keeps showing the previous session's reference for exactly one frame; the next frame sees the newer record and re-derives.
+    # Current = the record is not newer than the entry. A newer record is most often Claude Code's own status rewrite of this
+    # same session, which the stale path below keeps when the socket is unchanged. -nt compares whole seconds here, so a pid
+    # recycled into a new session INSIDE the same second as its cache entry was written keeps showing the previous session's
+    # reference for exactly one frame; the next frame sees the newer record and decides by its socket.
     if [ -f "$cache" ] && [ ! "$reg" -nt "$cache" ]; then
         IFS= read -r -n 7 v < "$cache" 2>/dev/null          # -n 7 bounds the read: a longer entry can only fail the glob below
         case "$v" in
@@ -911,10 +919,10 @@ read_peer_ref() {   # $1=claude pid (the caller passes $PPID from the main shell
     return 0                                                #   </dev/null per the stdin hard rule; both streams discarded so a
 }                                                           #   failing jq/shasum can never interleave with the rendered line.
 
-# Stale frame only: keep the entry's reference when the record PROVABLY names the socket string the reference was hashed from (line 2
-# of the entry). The reference is a function of that string alone, so the same string means the same reference, the one Claude
-# Code's agent listing shows. "Provably" means this builtin reading of the record must agree with the job's jq; whatever it cannot
-# prove falls back to the frame the build before this rule rendered (no reference, the job started all the same). The five
+# Stale frame only: keep the entry's reference when the record PROVABLY names the socket string the reference was hashed from
+# (line 2 of the entry). The reference is a function of that string alone, so the same string means the same reference, the one
+# Claude Code's agent listing shows. "Provably" means this builtin reading of the record must agree with the job's jq; whatever it
+# cannot prove falls back to the frame the build before this rule rendered (no reference, the job started all the same). The five
 # conditions are the ones the spec states, numbered below. A separate function rather than inline code in read_peer_ref because
 # bash copies a function body on every call: inlined, the steady state measured +0.003..0.006 ms per frame; called, within noise.
 peer_ref_keep() {   # $1=registry record $2=cache entry → peer_ref=<the entry's reference> when all five conditions hold
