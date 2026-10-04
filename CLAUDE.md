@@ -43,8 +43,8 @@ The line has two halves: a **left** part (path · model · effort · thinking ·
 200k cliff marker · token usage · rate-limit countdowns + burn-projection alarm ·
 session wall-clock age — clock fallback — + idle cache-age delta)
 and a **right** part (git · worktree),
-right-aligned to the terminal edge with a `│` junction that appears only when the two halves
-nearly touch. When the terminal is too narrow, the line degrades through a fixed 14-step
+right-aligned to the terminal edge behind a plain whitespace gap (the `│` junction tier exists but is
+unreachable with the shipped `JGAP=2`; it is placed only when `JGAP` is raised, see the width algorithm below). When the terminal is too narrow, the line degrades through a fixed 14-step
 sacrifice order (shrink before drop; path + ctx% never dropped) so it never wraps.
 There is **no session segment**: Claude Code draws the session name (a hook-set `claude-76 [7921c3] <title>`) on the
 prompt box border, so the line shows neither the name nor its six-hex reference, before or after the session is named.
@@ -207,7 +207,13 @@ the end, the argv matrix through a stand-in claude process, the empty-path gate,
 
 Goal: the line **never exceeds the drawable width** (`term_cols - EDGE_PAD`) and so never
 gets hard-cut/wrapped by the terminal. `render_line` is tiered from roomiest to tightest:
-plain-whitespace gap (no `│`) → insert `│` junction → … . When even the junction tier
+plain-whitespace gap (no `│`) → insert `│` junction → … . With the shipped `JGAP=2` the junction
+tier is never taken: the roomy tier needs a 2-cell gap, the junction tier 3 (one space plus `│ `), so
+whenever the junction would fit the roomy tier already did; it is reachable only with `JGAP` raised to 4
+or more (test `K` uses a `JGAP=5` copy). The right-half `…` truncation tier after it is not reached
+either: the ladder below always ends with a fitting junction/roomy layout or an empty right half
+(change `drop-session-segment` removed the session segment, the only thing that used to stop the ladder
+early at step 11). Both tiers are kept as width guards. When the junction tier
 overflows, it walks **`degrade_layout` over a fixed 14-step sacrifice order** — applying
 each step only when the prior step still overflows (earliest sufficient step), so a wide
 terminal never enters the ladder and renders unchanged.
