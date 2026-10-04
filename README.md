@@ -86,7 +86,7 @@ peer reference: it is different in every session, so no capture can show yours.
 | **Tokens** | `128k ⊂23k` | Session input+output, subagents after `⊂`; cache tokens excluded |
 | **5h quota** | `2H10m 37%` | Resets in 2h10m, 37% left; `↘23m` = projected to run dry *before* the reset |
 | **7d quota** | `5D6H 72%` | The same, for the weekly limit |
-| **Time** | `45m25s (3m)` | Time Claude spent producing responses (idle and local tool runs excluded); `(3m)` = time since your last prompt — its color says whether the prompt cache is still warm (see below) |
+| **Time** | `23H19m (3m)` | How long this session has been open (wall clock, idle included); `(3m)` = time since Claude or any of its subagents last did work — its color says whether the prompt cache is still warm (see below) |
 | **Git** | `main* +68/-14` | Branch, `*` if dirty, diffstat — pinned to the right edge |
 | **Peer ref** | `[7921c3]` | The same six characters Claude Code's own agent list shows in brackets for this session. Read them out and whoever is driving another session can point at this exact pane — nothing else on the line is shared with that list. It sits at the front of the name segment and is never cut in half: on a narrow terminal the name is shortened first, and if even the six characters will not fit the whole segment goes rather than half a reference. On a Claude Code build that keeps no session registry, and on a session's very first frame, there is no reference to show and the segment is the name alone, exactly as before. When the name itself already contains this session's own reference in brackets (a hook can name the session `claude-76 [7921c3] Fix the login flow`, and Claude Code then shows that name on the prompt box border), the whole reference-and-name segment is left off, so the line does not print the same text twice; any other name, including one carrying a different session's reference, renders as before |
 | **Name** | `auth-refactor` | Worktree / session name, when set (sessions: `/rename`), after the peer reference in the same segment; left off together with the reference when the name already contains this session's own `[7921c3]` |
@@ -123,7 +123,7 @@ to the `Context low` warning, which is the auto-compact-off basis.
   you're on track to run dry before the reset. Flat or falling usage shows nothing.
 - **No stale quota lies** — Claude Code refreshes rate limits after API round trips, while
   idle terminals retain their last value; this syncs the freshest observation across sessions.
-- **Cache-freshness delta `(3m)`** — time since your last prompt, colored by Anthropic's two
+- **Cache-freshness delta `(3m)`** — time since Claude or any of its subagents last did work, colored by Anthropic's two
   real prompt-cache TTLs: dim = warm, yellow past ~5 min, red past ~1 h (next prompt pays a
   full cache re-write).
 

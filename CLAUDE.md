@@ -41,7 +41,7 @@ It is not auto-installed — wire it up by pointing the `statusLine.command` set
 
 The line has two halves: a **left** part (path · model · effort · thinking · ctx bar +
 200k cliff marker · token usage · rate-limit countdowns + burn-projection alarm ·
-API thinking-time — session-duration → clock fallbacks — + last-message cache-age delta)
+session wall-clock age — clock fallback — + idle cache-age delta)
 and a **right** part (git · worktree · peer reference + session name),
 right-aligned to the terminal edge with a `│` junction that appears only when the two halves
 nearly touch. When the terminal is too narrow, the line degrades through a fixed 14-step
@@ -92,7 +92,7 @@ bash assets/generate.sh
 `tests/run-tests.sh` is one monolithic suite — each check prints a labeled section (`A`,
 `A2`, `B`… through the alphabet, plus `G` perf at the very end). Key feature sections:
 `T`/`T2` = rate-sync rule matrix + concurrency, `U` = last-msg age (incl. cross-day),
-`DUR` = session-duration primary, `API` = API-thinking-time primary + `fmt_dur_s` + 3-level fallback,
+`DUR` = session-duration primary, `API` = API counter never shown + 2-level fallback,
 `V` = parse_input positional sentinel, `W`/`X`/`X2` = token display/dedup/prune, `X3`–`X6` = twelve-field cache line +
 count reader / gate on the Workflow snapshot directory / data sources / dedup with a resume, `CNT` = agents_top and
 agents_gone per file layout, `RU`/`RU2` = reused rules and the agreement with `tests/reuse-oracle.py` on
@@ -500,34 +500,35 @@ clamp, the half-up boundary, both fallback layers, and the `CTX_BAR` knob on all
 
 ### Session duration + last-message age (`build_left`, time segment)
 
-The time segment's **primary** text is selected by a **three-level fallback chain**, all shown
-dim and all **replacing** the absolute last-prompt clock:
-1. **API thinking-time** (top priority): `cost.total_api_duration_ms` when present and `>0` —
-   the cumulative time Claude spent *waiting on the API to produce responses this session*,
-   **excluding idle** and **excluding local tool execution**; the closest available proxy for
-   "how long Claude actually thought" (pure extended-thinking block time is in no source). It is
-   divided to whole seconds and run through **`fmt_dur_s`**, a seconds-grained formatter: `45s`
-   under a minute, `3m45s` / `1m0s` / `59m59s` under an hour, and **delegating to `fmt_dur`** at
-   ≥1h so the `1H15m` / `1D3H` forms are byte-identical to the session-duration primary.
-2. else **session duration**: `cost.total_duration_ms` when `>0` (upstream wall-clock since
-   session start, idle included) divided to seconds and run through `fmt_dur` (`1H15m` / `40m` /
-   `2D3H`).
-3. else the legacy **`HH:MM` clock** (see clock fallback below).
-Both duration primaries land in the same `dur_str`, so the segment-emit guard, the `(Δ)` logic,
+The time segment's **primary** text is selected by a **two-level fallback chain**, shown
+dim and **replacing** the absolute last-prompt clock:
+1. **session wall-clock age**: `cost.total_duration_ms` when usable (`_ms_ok`: digits only, `>0`,
+   read as decimal) — upstream wall-clock since session start, idle included — divided to seconds
+   and run through `fmt_dur` (`23H19m` / `1H15m` / `40m` / `2D3H`).
+2. else the legacy **`HH:MM` clock** (see clock fallback below).
+`cost.total_api_duration_ms` is **never displayed**: Claude Code sums it over the main
+conversation and every subagent and Workflow worker, parallel ones included, so it can exceed the
+elapsed time (8.34h counted over a 6.67h span with 11 parallel subagents) and is not the session's
+age (7.84h counted in a 23.3h-old session). `collect.sh` still reads it as the rate-limit sync's
+freshness counter. The primary lands in `dur_str`, so the segment-emit guard, the `(Δ)` logic,
 and the clock-fallback branch are shared. `fmt_dur` itself is untouched. A parenthesized delta
-`(Δ)` — the **idle since the turn's last activity** (how long since Claude last did work), NOT the age
+`(Δ)` — the **idle since the session's last activity** (how long since Claude or any agent last did work), NOT the age
 since the last prompt — is appended once that idle is ≥60s, and the **delta's colour** signals
 prompt-cache freshness via the two idle tiers (dim < `LASTMSG_WARN` ≤ yellow < `LASTMSG_STALE` ≤ red).
-The idle is anchored on `act_epoch` (the transcript file's mtime, written by `collect.sh`): the
-transcript is appended per request and frozen while idle, so its mtime ≈ the last request ≈ turn end ≈
-the last cache refresh. This is what makes the colour thresholds line up with the real cache TTL — a long
+The idle is anchored on `act_epoch`, written by `collect.sh` as the **newest mtime among the main
+transcript, `<transcript without .jsonl>/subagents/*.jsonl` and `subagents/workflows/*/agent-*.jsonl`**:
+each transcript is appended per request and frozen while idle, so the newest mtime ≈ the last request ≈
+the last cache refresh. Subagent and Workflow worker transcripts never touch the main file, so without
+them `(Δ)` grew yellow then red while agents were working. The lookup is still **one** `stat` process
+over two fixed-depth globs (no `find`, no recursion), and only when `subagents/` exists; a session
+without agents runs the old single-operand stat. This is what makes the colour thresholds line up with the real cache TTL — a long
 turn that just finished reads as a small warm delta, not a red one the size of the turn. When the
 transcript is unavailable `act_epoch` is empty and the delta **falls back to `lm_epoch`** (prompt submit),
 reproducing the pre-change behaviour; the clock-fallback label and cross-day prefix below still use
 `lm_epoch` regardless. A sub-minute idle hides the delta. Both texts are honest elapsed time; only the Δ
 colour asserts the cache read (the script can't see CC's real cache TTL). Negative ages (clock skew) clamp to 0.
 
-**Clock fallback (backward compatible):** when **neither** cost duration field is usable (older
+**Clock fallback (backward compatible):** when `cost.total_duration_ms` is not usable (older
 CC, absent, or non-numeric/≤0 values), the primary text falls back to the legacy `HH:MM` clock with the same
 `(Δ)`. This is the no-`cost` path that every test frame without a `cost` field takes, so the
 whole `U` section's clock behaviour is preserved unchanged. **Cross-day correctness applies to
@@ -539,14 +540,15 @@ at Δ=20m and still gets the prefix (the spec's normative "cross-midnight under 
 scenario; this supersedes design.md/tasks.md 6.5's stale "Δ≥1h gate" wording — spec.md is the
 authority). The date is resolved with `date -r <epoch>` (BSD/macOS, DST-correct, no manual
 offset) and the fork is **gated behind the Δ≥60s + clock-fallback branch** so the common path
-(a duration primary, or a sub-minute prompt) stays fork-free. Both duration primaries (API time,
-session duration) need no cross-day fix — they are elapsed spans, not wall clocks. A legacy file
+(a duration primary, or a sub-minute prompt) stays fork-free. The session-duration primary needs
+no cross-day fix — it is an elapsed span, not a wall clock. A legacy file
 with no numeric epoch tail is shown verbatim when it is the fallback (backward compatible).
-Section `U` covers the clock-fallback tiers, sub-minute hide, legacy format, and cross-day prefix;
+Section `U` covers the clock-fallback tiers, sub-minute hide, legacy format, cross-day prefix, and
+(`U11`-`U14`) the subagent and Workflow worker anchors;
 section `DUR` covers the session-duration primary, clock replacement, `fmt_dur` boundaries, the
-no-last-msg case, and the no-`cost` fallback; section `API` covers the API-thinking-time primary
-(overriding both duration and clock), the `fmt_dur_s` boundary table, and the invalid-value +
-both-fields-unusable fallbacks down the three-level chain.
+no-last-msg case, and the no-`cost` fallback; section `API` covers the API counter never being shown
+(`23H19m`, not `7H50m`), an API counter alone giving the clock fallback or no segment, and the
+invalid-value and leading-zero cases.
 
 ### Subagent rows and the summary line (`subagent-status-line.sh` → `read_sub_state` / `build_sub_line`)
 
