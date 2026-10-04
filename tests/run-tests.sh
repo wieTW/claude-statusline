@@ -292,11 +292,14 @@ printf '06-07 19:38\n' > "$FAKE_HOME/.claude/last-msg/sl-selftest"   # restore
 
 echo "── O. PERF-01: a multi-KB stdin string (worktree name) can't stall the frame (vis_width's ASCII strip is O(n^2); input capped at 256)"
 OBIG=$(printf 'x%.0s' $(seq 1 8000))
-JOBIG=$(jq -cn --arg cwd "$SL" --arg proj "$SL" --arg sn "$OBIG" --arg tp "$TP" '
+JOBIG=$(jq -cn --arg cwd "$GREPO" --arg proj "$GREPO" --arg sn "$OBIG" --arg tp "$TP" '
   { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus"}, worktree:{name:$sn},
     session_id:"sl-selftest", transcript_path:$tp }')
-SECONDS=0; run 120 "$JOBIG" >/dev/null
+# 400 columns so the capped name (256 codepoints, [wt:…] = 261 cells) fits and renders, like the B/H/I/N vehicles.
+SECONDS=0; out_o=$(run 400 "$JOBIG")
 if [ "$SECONDS" -lt 3 ]; then echo "  8KB name frame ${SECONDS}s (uncapped this was ~4-5s, 20KB ~33s) OK"; else echo "  ★ FAIL 8KB name frame ${SECONDS}s — quadratic not bounded"; fail=1; fi
+OCAP=$(printf 'x%.0s' $(seq 1 256))
+case "$out_o" in *"[wt:$OCAP]"*) ;; *) echo "  ★ FAIL O the worktree name is not on the line capped at 256, so the timing proves nothing"; fail=1 ;; esac
 
 echo "── P. left-only line (no git/worktree/session) is width-bounded — a long left on a narrow terminal never overflows"
 printf 'a fairly long recent-activity note that pads the left part well past a narrow terminal width\n' > "$FAKE_HOME/.claude/last-msg/sl-selftest"
