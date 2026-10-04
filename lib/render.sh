@@ -542,7 +542,14 @@ build_right() {
     # segment is the bracketed reference on its own (input that used to render nothing at all), and with no reference it is the
     # bare name, byte-identical to what this line has always printed. Same DM role for both halves — no new segment kind, no new
     # palette role, still the rightmost and least prominent segment of the right half.
-    if [ -n "$peer_ref" ]; then
+    # Own-reference omission: a name that already carries this frame's own "[<peer ref>]" (a hook sets "<messaging name> [<ref>]
+    # <title>", which Claude Code also draws on the prompt box border) gets no session segment at all, and so no separator before
+    # it. The bracket token is quoted on purpose: unquoted, [7921c3] is a bracket expression matching any ONE of 7 9 2 1 c 3, which
+    # nearly every name contains. The worktree segment stays: it is not part of this segment and the name does not carry it.
+    # No reference (cold cache, no registry, any failure) leaves the rule off, so the bare name renders exactly as before.
+    if [ -n "$peer_ref" ] && [[ $session_name == *"[$peer_ref]"* ]]; then
+        :
+    elif [ -n "$peer_ref" ]; then
         if [ -n "$session_name" ]; then seg_session="${DM}[${peer_ref}] ${session_name}${RS}"
         else                            seg_session="${DM}[${peer_ref}]${RS}"; fi
         parts2+=("$seg_session")
