@@ -1271,27 +1271,28 @@ JNOTP=$(jq -cn --arg cwd "$SL" '
     session_id:"sl-selftest", transcript_path:"/nonexistent/sl-missing.jsonl" }')
 u10=$(run 200 "$JNOTP" | strip)
 case "$u10" in *"09:30 (10m)"*|*"09:30 (11m)"*) echo "  U10 transcript-missing falls back to lm_epoch (10m) OK" ;; *) echo "  ★ FAIL U10 fallback expected 09:30 (10m): [$u10]"; fail=1 ;; esac
-# U11-U14 SUBAGENT-AWARE IDLE: act_epoch = newest mtime over the main transcript, <session dir>/subagents/*.jsonl and
-# <session dir>/subagents/workflows/*/agent-*.jsonl. Subagent and Workflow worker transcripts never touch the main file, so
-# anchoring on it alone let (Δ) grow red while agents were working. Own session directory under $WORK, removed afterwards.
+# U11-U14 MAIN-TRANSCRIPT-ONLY IDLE: act_epoch = the main transcript's mtime alone. Files under
+# <session dir>/subagents/*.jsonl and <session dir>/subagents/workflows/*/agent-*.jsonl must NOT move (Δ): a subagent's
+# requests do not refresh the main conversation's prompt cache, so anchoring on them made the colour falsely read warm.
+# Own session directory under $WORK, removed afterwards.
 USD="$WORK/u-sub"; UTP="$USD/sess.jsonl"; USUB="$USD/sess/subagents"
 mkdir -p "$USUB/workflows/wf_1"; : > "$UTP"; : > "$USUB/agent-a1.jsonl"; : > "$USUB/workflows/wf_1/agent-w1.jsonl"
 JU=$(printf '%s' "$J" | jq -c --arg tp "$UTP" '.transcript_path = $tp')
 uage() { touch -t "$(date -r "$(( NOWS - $2 ))" '+%Y%m%d%H%M.%S')" "$1"; }   # $1=file $2=age in seconds
 printf '09:30 %s\n' "$(( NOWS - 7200 ))" > "$LMF"
-# U11 main transcript 2h old, a subagent wrote 90s ago → warm (1m), not (2H0m)
+# U11 main transcript 2h old, a subagent wrote 90s ago → still the main transcript's red (2H0m), not a warm (1m)
 uage "$UTP" 7200; uage "$USUB/agent-a1.jsonl" 90; uage "$USUB/workflows/wf_1/agent-w1.jsonl" 7200
 u11=$(run 200 "$JU" | strip)
-case "$u11" in *"09:30 (1m)"*|*"09:30 (2m)"*) echo "  U11 newer subagent transcript anchors the idle (1m) OK" ;; *) echo "  ★ FAIL U11 expected 09:30 (1m): [$u11]"; fail=1 ;; esac
-# U12 only a Workflow worker wrote recently → (1m)
+case "$u11" in *"09:30 (2H0m)"*) echo "  U11 newer subagent transcript does not move the idle (2H0m) OK" ;; *) echo "  ★ FAIL U11 expected 09:30 (2H0m): [$u11]"; fail=1 ;; esac
+# U12 only a Workflow worker wrote recently → still (2H0m)
 uage "$USUB/agent-a1.jsonl" 7200; uage "$USUB/workflows/wf_1/agent-w1.jsonl" 90
 u12=$(run 200 "$JU" | strip)
-case "$u12" in *"09:30 (1m)"*|*"09:30 (2m)"*) echo "  U12 newer Workflow worker transcript anchors the idle (1m) OK" ;; *) echo "  ★ FAIL U12 expected 09:30 (1m): [$u12]"; fail=1 ;; esac
-# U13 older agent files never pull the anchor back from a fresh main transcript → (1m)
+case "$u12" in *"09:30 (2H0m)"*) echo "  U12 newer Workflow worker transcript does not move the idle (2H0m) OK" ;; *) echo "  ★ FAIL U12 expected 09:30 (2H0m): [$u12]"; fail=1 ;; esac
+# U13 older agent files never change a fresh main transcript's anchor → (1m)
 uage "$UTP" 90; uage "$USUB/workflows/wf_1/agent-w1.jsonl" 7200
 u13=$(run 200 "$JU" | strip)
 case "$u13" in *"09:30 (1m)"*|*"09:30 (2m)"*) echo "  U13 older agent files keep the main-transcript anchor (1m) OK" ;; *) echo "  ★ FAIL U13 expected 09:30 (1m): [$u13]"; fail=1 ;; esac
-# U14 no matching agent file (empty globs; a fresh .meta.json is not a transcript) → main transcript's (10m)
+# U14 no agent transcript, only a fresh .meta.json → main transcript's (10m)
 rm -f "$USUB/agent-a1.jsonl" "$USUB/workflows/wf_1/agent-w1.jsonl"; : > "$USUB/agent-a1.meta.json"
 uage "$UTP" 600; uage "$USUB/agent-a1.meta.json" 30
 u14=$(run 200 "$JU" | strip)
