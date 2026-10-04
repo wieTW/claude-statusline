@@ -43,22 +43,12 @@ pin_base() {  # $1=commit $2=override directory ("" = none) $3=destination → r
 # left the session line and the recompute's processes as they were.
 SUBBASE_REV=df20a38
 SUBBASE_OK=no; pin_base "$SUBBASE_REV" "${SL_BASE_DIR:-}" "$WORK/base" && SUBBASE_OK=yes
-# The build before change omit-session-segment-when-name-has-own-ref ("the own-reference base"), for the OWN checks its spec
-# states against that build: byte-identity of every frame the rule leaves alone, the layout of an omitted frame, the external
-# commands a frame starts and the build_right time bound. A second pin on purpose: SUBBASE_REV above stays where it is,
-# because its checks are stated against that older build. Pinned at the commit below, or SL_OWNBASE_DIR when that is set,
-# copied to $WORK/ownbase; OWN-0 fails when the copy is missing. Like SUBBASE_REV it is re-pinned only on purpose: a later
-# change that legitimately alters a frame moves it to that change's own base commit, after checking that the OWN-1 and OWN-2
-# omission cases, which do not use the pin, still pass.
-OWNBASE_REV=954d93b
-OWNBASE_OK=no; pin_base "$OWNBASE_REV" "${SL_OWNBASE_DIR:-}" "$WORK/ownbase" && OWNBASE_OK=yes
-# The build before change keep-peer-ref-when-socket-unchanged ("the keep base"), for the KEEP checks its spec states against that
-# build: byte-identity of every stale frame whose socket cannot be proven unchanged and of every frame the change does not target,
-# the external commands of the stale frame and the read_peer_ref time bounds. A third pin on purpose: SUBBASE_REV and OWNBASE_REV
-# above stay where they are. Pinned at the commit below, or SL_KEEPBASE_DIR when that is set, copied to $WORK/keepbase; KEEP-0
-# fails when the copy is missing. Re-pinned only on purpose, like the two above.
-KEEPBASE_REV=68ebf35
-KEEPBASE_OK=no; pin_base "$KEEPBASE_REV" "${SL_KEEPBASE_DIR:-}" "$WORK/keepbase" && KEEPBASE_OK=yes
+# The build before change drop-session-segment ("the no-session base"), for the NOSESS checks its spec states against that build:
+# every frame of this build equals the base build's frame for the same input with an empty session name and no registry record.
+# A second pin on purpose: SUBBASE_REV above stays where it is. Pinned at the commit below, or SL_NOSESSBASE_DIR when that is set,
+# copied to $WORK/nosessbase; NOSESS-0 fails when the copy is missing. Re-pinned only on purpose, like the one above.
+NOSESSBASE_REV=5eeb530
+NOSESSBASE_OK=no; pin_base "$NOSESSBASE_REV" "${SL_NOSESSBASE_DIR:-}" "$WORK/nosessbase" && NOSESSBASE_OK=yes
 
 # Pull EDGE_PAD / JGAP from the script so the asserts track the real config instead of hardcoding 3 / 2.
 EDGE_PAD=$(sed -n 's/^EDGE_PAD=\([0-9][0-9]*\).*/\1/p' "$SL/statusline-command.sh"); EDGE_PAD=${EDGE_PAD:-3}
@@ -116,7 +106,7 @@ print(sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in p))'
 }
 
 J=$(mkjson "$SL" "$SL" "Consolidate statusline from two rows to one")
-JCJK=$(mkjson "$SL" "$SL" "把狀態列整成一行測試")
+JCJK=$(mkjson "$GREPO" "$GREPO" "" | jq -c '.worktree={name:"把狀態列整成一行測試"}')   # B: the CJK text reaches the line as [wt:…]
 JNOGIT=$(mkjson /private/tmp /private/tmp "")
 # JLONG: hermetic GREPO (branch-only git, no dirty/diffstat) + a long session name. Defined here (not in J's section) so the earlier
 # K / adaptive-layout sections can also use it — git + a wide session name keep the right half populated across squeezed widths.
@@ -147,19 +137,21 @@ echo "baseline content width W=$W (separated mode; lw+rw=$((W-EDGE_PAD)))"
 echo "── A. roomy align COLUMNS=$((W+20)): single line, width exactly $((W+20-EDGE_PAD)) (right edge = COLUMNS-EDGE_PAD)"
 chk check exact $((W+20-EDGE_PAD)) < <(run $((W+20)) "$J")
 
-echo "── A2. content order dir→model→ultra→ctx→quota→time→git→session"
+echo "── A2. content order dir→model→ultra→ctx→quota→time→git, and no session name (change drop-session-segment)"
 plain=$(run $((W+20)) "$J" | python3 -c 'import sys,re;sys.stdout.write(re.sub(r"\x1b\[[0-9;]*m","",sys.stdin.read()))')
 # An empty SLBR would turn the git slot of the pattern below into a match-anything glob, so it is a failure, not a pass.
 if [ -z "$SLBR" ]; then echo "  ★ FAIL A2 could not derive this checkout's git label (is [$SL] a git checkout?)"; fail=1
 else
 case "$plain" in
-  "$SLDIR"*"Opus 4.8(1M)"*ultra*"6%"*"77%"*"16%"*"06-07 19:38"*"$SLBR"*"Consolidate statusline from two rows to one") echo "  order OK" ;;
+  "$SLDIR"*"Opus 4.8(1M)"*ultra*"6%"*"77%"*"16%"*"06-07 19:38"*"$SLBR"*) echo "  order OK" ;;
   *) echo "  ★ FAIL order mismatch: [$plain]"; fail=1 ;;
 esac
+case "$plain" in *Consolidate*) echo "  ★ FAIL the session name is on the line: [$plain]"; fail=1 ;; esac
 fi
 
-echo "── B. CJK session name: aligned width exactly $((140-EDGE_PAD)) (CJK=2 cells folds correctly)"
+echo "── B. CJK worktree name: aligned width exactly $((140-EDGE_PAD)) (CJK=2 cells folds correctly)"
 chk check exact $((140-EDGE_PAD)) < <(run 140 "$JCJK")
+case "$(run 140 "$JCJK" | sed 's/\x1b\[[0-9;]*m//g')" in *"[wt:把狀態列整成一行測試]") ;; *) echo "  ★ FAIL B the CJK worktree name is not on the line, so the width check proves nothing"; fail=1 ;; esac
 
 echo "── B2. boundary COLUMNS=W+JGAP → gap exactly JGAP, plain whitespace no │, right-aligned, width=W-(EDGE_PAD-JGAP)"
 chk check exact $((W+JGAP-EDGE_PAD)) < <(run $((W+JGAP)) "$J")
@@ -185,20 +177,25 @@ out_e=$(run 140 "$JNOGIT")
 chk check max $((140-1)) <<<"$out_e"
 case "$out_e" in *main*) echo "  ★ FAIL should have no git segment"; fail=1 ;; *) echo "  no git segment OK" ;; esac
 
-echo "── K. junction │ only when 'merged': roomy(gap>=JGAP) plain whitespace gap, squeezed (right-truncated) keeps the │ junction, │-join fallback has │"
-# Post-adaptive-layout the left/right junction is reached only when the right half (git + a wide session name) can't fit with a >=JGAP gap
-# even after the in-order left drops — so the squeezed case uses JXLONG (extra-long name) and asserts the junction │ rides next to the
-# … -truncated session, exercising step 11 (truncate before drop). roomy / fallback use JLONG. The roomy gap before the session is plain
-# whitespace (no │); the in-segment │ separators inside each half are unaffected — the marker is the gap immediately before the right half.
+echo "── K. junction │ only when 'merged': roomy(gap>=JGAP) plain whitespace gap, merged (gap<JGAP) places the │ junction, │-join fallback has │"
+# The junction is placed when the two halves are closer than JGAP but still leave one cell after "│ ". With the shipped JGAP=2 that
+# window is empty (the roomy tier needs 2 cells, the merged tier 3), and since there is no session segment (change drop-session-segment)
+# nothing on the right is … -truncated either, so the merged case runs a JGAP=5 variant copy at the width that puts the halves exactly
+# 3 cells apart. roomy / fallback use JLONG. The roomy gap before the right half is plain whitespace (no │); the in-segment │ separators
+# inside each half are unaffected — the marker is the gap immediately before the right half.
 kbad=0
 ka=$(run 200 "$JLONG" | sed 's/\x1b\[[0-9;]*m//g')   # very wide: roomy, plain whitespace gap before the right half (git), no junction
 # The right half starts with the git segment "main"; the gap before it is the left/right junction region. Roomy ⇒ only spaces there
 # (the │ between main and the session is the right half's INTERNAL separator, not the junction — so we test the gap before "main").
 case "$ka" in *"  main"*) echo "  roomy plain-whitespace gap (no junction) OK" ;; *"│ main"*) echo "  ★ FAIL roomy placed a junction │ before the right half: [$ka]"; kbad=1 ;; *) echo "  ★ FAIL roomy unexpected layout: [$ka]"; kbad=1 ;; esac
-kt=$(run 120 "$JXLONG" | sed 's/\x1b\[[0-9;]*m//g')  # squeezed: junction │ placed, session head-truncated with …
-case "$kt" in *"│ a very"*) ktj=1 ;; *) ktj=0 ;; esac
-case "$kt" in *"…"*) ktt=1 ;; *) ktt=0 ;; esac
-if [ "$ktj" -eq 1 ] && [ "$ktt" -eq 1 ]; then echo "  squeezed: junction │ + … -truncated session (shrink before drop) OK"; else echo "  ★ FAIL squeezed missing junction/… (junc=$ktj trunc=$ktt): [$kt]"; kbad=1; fi
+mkdir -p "$WORK/jgap5/lib" && cp "$SL"/lib/*.sh "$WORK/jgap5/lib/"
+sed 's/^JGAP=2 /JGAP=5 /' "$SL/statusline-command.sh" > "$WORK/jgap5/statusline-command.sh"
+grep -q '^JGAP=5 ' "$WORK/jgap5/statusline-command.sh" || { echo "  ★ FAIL K the JGAP=5 variant was not made"; kbad=1; }
+kw=$(run 0 "$JLONG" | vw)                            # fallback width = left + " │ " + right, so the halves are kw-3 cells wide together
+kt=$(printf '%s' "$JLONG" | env COLUMNS=$((kw + EDGE_PAD)) HOME="$FAKE_HOME" bash "$WORK/jgap5/statusline-command.sh" | sed 's/\x1b\[[0-9;]*m//g')
+case "$kt" in *" │ main") ktj=1 ;; *) ktj=0 ;; esac  # merged: 3 cells between the halves = one space + "│ "
+case "$kt" in *"…"*|*Consolidate*) ktt=1 ;; *) ktt=0 ;; esac
+if [ "$ktj" -eq 1 ] && [ "$ktt" -eq 0 ]; then echo "  merged: junction │ before the right half, nothing truncated, no session name OK"; else echo "  ★ FAIL merged junction=$ktj truncated-or-name=$ktt: [$kt]"; kbad=1; fi
 kc=$(run 0 "$JLONG" | sed 's/\x1b\[[0-9;]*m//g')     # width unmeasurable → │-join fallback
 case "$kc" in *"│"*) echo "  │-join fallback has │ OK" ;; *) echo "  ★ FAIL │-join fallback missing │"; kbad=1 ;; esac
 [ "$kbad" -eq 0 ] || fail=1
@@ -214,12 +211,12 @@ out_f=$(printf '%s' "$J" | env COLUMNS=140 HOME="$FAKE_HOME" bash "$WORK/noalign
 out_c=$(run 0 "$J" | ttlnorm)
 if [ "$out_f" = "$out_c" ]; then echo "  identical OK"; else echo "  ★ FAIL the two fallbacks differ"; fail=1; fi
 
-echo "── H. ESC injection: session_name with \\u001b[1Zm → control chars stripped, exact align no wrap"
-JESC=$(jq -cn --arg cwd "$SL" --arg proj "$SL" --arg tp "$TP" '
+echo "── H. ESC injection: worktree name with \\u001b[1Zm → control chars stripped, exact align no wrap"
+JESC=$(jq -cn --arg cwd "$GREPO" --arg proj "$GREPO" --arg tp "$TP" '
   { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus 4.8 (1M context)"},
-    session_name:"[1Zmhello", session_id:"sl-selftest", transcript_path:$tp, effort:{level:"xhigh"} }')
+    worktree:{name:"[1Zmhello"}, session_id:"sl-selftest", transcript_path:$tp, effort:{level:"xhigh"} }')   # the session name no longer renders
 out_h=$(run 120 "$JESC")
-case "$out_h" in *$'\033'"[1Z"*) echo "  ★ FAIL raw ESC leaked"; fail=1 ;; *) echo "  ESC stripped OK" ;; esac
+case "$out_h" in *$'\033'"[1Z"*) echo "  ★ FAIL raw ESC leaked"; fail=1 ;; *"[1Zmhello]"*) echo "  ESC stripped OK" ;; *) echo "  ★ FAIL H the worktree name is not on the line, so nothing was tested"; fail=1 ;; esac
 chk check exact $((120-EDGE_PAD)) <<<"$out_h"
 
 echo "── L. SEC-01: last_msg file ANSI injection stripped + session_id path traversal blocked"
@@ -242,27 +239,32 @@ case "$out_l2" in *SECRET-TRAVERSAL-LEAK*) echo "  ★ FAIL path traversal: arbi
 echo "── M. ROB-01: perl absent on the narrow-truncation path → still single line, no overflow/wrap"
 mkdir -p "$WORK/bin"
 printf '#!/bin/sh\nexit 127\n' > "$WORK/bin/perl"; chmod +x "$WORK/bin/perl"   # shadow perl with a failing stub
-JLONGM=$(jq -cn --arg cwd "$SL" --arg proj "$SL" --arg tp "$TP" '
+# The long string is the path basename, cut by the core-only tier: the session name no longer renders (change drop-session-segment),
+# and the right half is never … -truncated, so the path is what still reaches trunc_head's pure-bash fallback.
+MDIR="$WORK/a-deliberately-long-directory-name-to-force-the-narrow-terminal-truncation-path"; mkdir -p "$MDIR"
+JLONGM=$(jq -cn --arg cwd "$MDIR" --arg proj "$MDIR" --arg tp "$TP" '
   { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus 4.8 (1M context)"},
-    context_window:{used_percentage:3}, effort:{level:"high"}, session_id:"sl-selftest", transcript_path:$tp,
-    session_name:"a deliberately long session name to force the narrow-terminal truncation path" }')
-mbad=0
-for cols in 70 90 110 130; do
+    context_window:{used_percentage:3}, effort:{level:"high"}, session_id:"sl-selftest", transcript_path:$tp }')
+mbad=0; mcut=0
+for cols in 30 50 70 90 110 130; do
   o=$(printf '%s' "$JLONGM" | env PATH="$WORK/bin:$PATH" COLUMNS="$cols" HOME="$FAKE_HOME" bash "$SL/statusline-command.sh")
   nl=$(printf '%s' "$o" | grep -c '')
   w=$(printf '%s' "$o" | vw)
   [ "$nl" -eq 1 ]            || { echo "  ★ FAIL perl-absent C=$cols not single line: $nl"; mbad=1; }
   [ "$w" -le $((cols-EDGE_PAD)) ] || { echo "  ★ FAIL perl-absent C=$cols overflow: width=$w > $((cols-EDGE_PAD))"; mbad=1; }
+  case "$o" in *"…"*) mcut=$((mcut+1)) ;; esac
 done
-[ "$mbad" -eq 0 ] && echo "  perl-absent 70..130: single line, never overflows OK" || fail=1
+[ "$mcut" -gt 0 ] || { echo "  ★ FAIL perl-absent: no width cut the path, so the fallback was never exercised"; mbad=1; }
+[ "$mbad" -eq 0 ] && echo "  perl-absent 30..130: single line, never overflows, path cut at $mcut width(s) OK" || fail=1
 
 echo "── I. half-width katakana (known limitation): only shrinks, never blows up — single line, width ≤120"
-JKANA=$(jq -cn --arg cwd "$SL" --arg proj "$SL" --arg tp "$TP" '
+JKANA=$(jq -cn --arg cwd "$GREPO" --arg proj "$GREPO" --arg tp "$TP" '
   { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus 4.8 (1M context)"},
-    session_name:"ｾｯｼｮﾝ", session_id:"sl-selftest", transcript_path:$tp, effort:{level:"xhigh"} }')
+    worktree:{name:"ｾｯｼｮﾝ"}, session_id:"sl-selftest", transcript_path:$tp, effort:{level:"xhigh"} }')   # via [wt:…]: the session name no longer renders
 chk check max 120 < <(run 120 "$JKANA")
+case "$(run 120 "$JKANA")" in *"[wt:ｾｯｼｮﾝ]"*) ;; *) echo "  ★ FAIL I the katakana worktree name is not on the line, so the width check proves nothing"; fail=1 ;; esac
 
-echo "── J. long name + narrow terminal (original bug scenario): sweep 80..150, never overflow, name segment always present"
+echo "── J. long name + narrow terminal (original bug scenario): sweep 80..150, never overflow, the name never on the line"
 jbad=0
 for cols in 80 100 110 120 125 130 135 140 145 150; do
   o=$(run "$cols" "$JLONG")
@@ -271,28 +273,27 @@ for cols in 80 100 110 120 125 130 135 140 145 150; do
   [ "$w" -le "$cols" ]       || { echo "  ★ FAIL C=$cols overflow: width=$w"; jbad=1; }
   [ "$nl" -eq 1 ]            || { echo "  ★ FAIL C=$cols not single line: $nl"; jbad=1; }
   [ "$w" -eq $((cols-EDGE_PAD)) ] || { echo "  ★ FAIL C=$cols width $w != edge $((cols-EDGE_PAD))"; jbad=1; }
-  if [ "$cols" -ge 120 ]; then
-    case "$o" in *Conso*) : ;; *) echo "  ★ FAIL C=$cols name segment vanished"; jbad=1 ;; esac
-  fi
+  case "$o" in *Conso*) echo "  ★ FAIL C=$cols the session name is on the line (there is no session segment)"; jbad=1 ;; esac
 done
-[ "$jbad" -eq 0 ] && echo "  80..150: single line, no overflow, width=edge; >=120 name present OK" || fail=1
+[ "$jbad" -eq 0 ] && echo "  80..150: single line, no overflow, width=edge; name never shown OK" || fail=1
 
-echo "── N. SEC-02: C1 controls U+0080-U+009F (8-bit CSI/OSC) stripped from session_name AND last-msg"
+echo "── N. SEC-02: C1 controls U+0080-U+009F (8-bit CSI/OSC) stripped from a stdin string (worktree name) AND last-msg"
 # U+009B == "ESC [" on a UTF-8 terminal that honors C1; it survived the old C0/DEL-only strip and could inject.
 noc1() { python3 -c 'import sys; sys.exit(1 if b"\xc2\x9b" in sys.stdin.buffer.read() else 0)'; }   # exit 0 = clean
-JC1=$(jq -cn --arg cwd "$SL" --arg proj "$SL" --arg tp "$TP" '
+JC1=$(jq -cn --arg cwd "$GREPO" --arg proj "$GREPO" --arg tp "$TP" '
   { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus 4.8 (1M context)"},
-    session_name:(([155]|implode)+"2J"), session_id:"sl-selftest", transcript_path:$tp, effort:{level:"xhigh"} }')
-if run 160 "$JC1" | noc1; then echo "  session_name C1 stripped OK"; else echo "  ★ FAIL C1 byte leaked from session_name"; fail=1; fi
+    worktree:{name:(([155]|implode)+"2J")}, session_id:"sl-selftest", transcript_path:$tp, effort:{level:"xhigh"} }')   # the session name no longer renders
+if run 160 "$JC1" | noc1; then echo "  worktree name C1 stripped OK"; else echo "  ★ FAIL C1 byte leaked from the worktree name"; fail=1; fi
+case "$(run 160 "$JC1")" in *"[wt:2J]"*) ;; *) echo "  ★ FAIL N the worktree name is not on the line, so the C1 check proves nothing"; fail=1 ;; esac
 chk check exact $((160-EDGE_PAD)) < <(run 160 "$JC1")   # width still exact → no vis_width desync/wrap
 printf '06-07 \302\2332J\n' > "$FAKE_HOME/.claude/last-msg/sl-selftest"   # raw U+009B in the last-msg file (bypasses parse_input)
 if run 160 "$J" | noc1; then echo "  last-msg C1 stripped OK"; else echo "  ★ FAIL C1 byte leaked from last-msg"; fail=1; fi
 printf '06-07 19:38\n' > "$FAKE_HOME/.claude/last-msg/sl-selftest"   # restore
 
-echo "── O. PERF-01: a multi-KB session_name can't stall the frame (vis_width's ASCII strip is O(n^2); input capped at 256)"
+echo "── O. PERF-01: a multi-KB stdin string (worktree name) can't stall the frame (vis_width's ASCII strip is O(n^2); input capped at 256)"
 OBIG=$(printf 'x%.0s' $(seq 1 8000))
 JOBIG=$(jq -cn --arg cwd "$SL" --arg proj "$SL" --arg sn "$OBIG" --arg tp "$TP" '
-  { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus"}, session_name:$sn,
+  { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus"}, worktree:{name:$sn},
     session_id:"sl-selftest", transcript_path:$tp }')
 SECONDS=0; run 120 "$JOBIG" >/dev/null
 if [ "$SECONDS" -lt 3 ]; then echo "  8KB name frame ${SECONDS}s (uncapped this was ~4-5s, 20KB ~33s) OK"; else echo "  ★ FAIL 8KB name frame ${SECONDS}s — quadratic not bounded"; fail=1; fi
@@ -312,16 +313,20 @@ done
 printf '06-07 19:38\n' > "$FAKE_HOME/.claude/last-msg/sl-selftest"   # restore
 
 echo "── Q. ROB-02: perl-absent truncation of a CJK name never emits invalid UTF-8 (no mid-char byte cut)"
-# reuses the failing perl stub planted by test M at $WORK/bin/perl
-JQCJK=$(jq -cn --arg cwd "$SL" --arg proj "$SL" --arg tp "$TP" '
+# reuses the failing perl stub planted by test M at $WORK/bin/perl. The CJK text is the path basename, cut by the core-only tier
+# (the session name no longer renders, change drop-session-segment); every width below cuts it at a different byte offset.
+QDIR="$WORK/把狀態列整成一行測試把狀態列整成一行"; mkdir -p "$QDIR"
+JQCJK=$(jq -cn --arg cwd "$QDIR" --arg proj "$QDIR" --arg tp "$TP" '
   { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus"},
-    session_name:"把狀態列整成一行測試把狀態列整成一行", session_id:"sl-selftest", transcript_path:$tp }')
-qbad=0
-for cols in 90 95 100 105 110 115; do
+    context_window:{used_percentage:3}, session_id:"sl-selftest", transcript_path:$tp }')
+qbad=0; qcut=0
+for cols in 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
   o=$(printf '%s' "$JQCJK" | env PATH="$WORK/bin:$PATH" COLUMNS="$cols" HOME="$FAKE_HOME" bash "$SL/statusline-command.sh")
   printf '%s' "$o" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || { echo "  ★ FAIL C=$cols invalid UTF-8 (mid-char cut)"; qbad=1; }
+  case "$o" in *"…"*) qcut=$((qcut+1)) ;; esac
 done
-[ "$qbad" -eq 0 ] && echo "  perl-absent CJK trunc 90..115: always valid UTF-8 OK" || fail=1
+[ "$qcut" -gt 0 ] || { echo "  ★ FAIL Q no width cut the CJK path, so the fallback was never exercised"; qbad=1; }
+[ "$qbad" -eq 0 ] && echo "  perl-absent CJK trunc 10..25: always valid UTF-8, cut at $qcut width(s) OK" || fail=1
 
 echo "── R. trunc_head negative cap (COLUMNS 1-2): no perl 'Unrecognized switch' on stderr, still single line"
 rbad=0
@@ -2147,45 +2152,51 @@ z2bad=0
 z2full=$(run 200 "$JZ"); z2fp=$(printf '%s' "$z2full" | nocol)
 [ "$(printf '%s' "$z2full" | barcells)" -eq 12 ] || { echo "  ★ FAIL Z2 wide: ctx bar (12 cells) absent"; z2bad=1; }
 case "$z2fp" in *"Opus 4.8(1M)"*) ;; *) echo "  ★ FAIL Z2 wide: full model name absent"; z2bad=1 ;; esac
-z2c=$(run 130 "$JZ"); z2cp=$(printf '%s' "$z2c" | nocol)
+z2c=$(run 86 "$JZ"); z2cp=$(printf '%s' "$z2c" | nocol)
 [ "$(printf '%s' "$z2c" | barcells)" -eq 0 ] || { echo "  ★ FAIL Z2 mid: ctx bar not collapsed to plain N%"; z2bad=1; }
 case "$z2cp" in *"42%"*) ;; *) echo "  ★ FAIL Z2 mid: ctx % lost"; z2bad=1 ;; esac
-z2m=$(run 90 "$JZ" | nocol)
+z2m=$(run 46 "$JZ" | nocol)
 case "$z2m" in *"grepo │ Opus │"*) ;; *) echo "  ★ FAIL Z2 model not compacted to 'Opus': [$z2m]"; z2bad=1 ;; esac
-case "$z2m" in *"Opus 4.8"*) echo "  ★ FAIL Z2 model still in full form at C=90: [$z2m]"; z2bad=1 ;; esac
-z2q=$(run 30 "$JZ" | nocol)   # 5h collapsed to remaining% only (countdown "2H..m" dropped), session gone
+case "$z2m" in *"Opus 4.8"*) echo "  ★ FAIL Z2 model still in full form at C=46: [$z2m]"; z2bad=1 ;; esac
+z2q=$(run 30 "$JZ" | nocol)   # 5h collapsed to remaining% only (countdown "2H..m" dropped)
 case "$z2q" in *"2H"*m*) echo "  ★ FAIL Z2 5h countdown not dropped at C=30: [$z2q]"; z2bad=1 ;; esac
 case "$z2q" in *"60%"*) ;; *) echo "  ★ FAIL Z2 5h remaining% lost at C=30: [$z2q]"; z2bad=1 ;; esac
 [ "$z2bad" -eq 0 ] && echo "  Z2 model/ctx/5h compact forms render at their tiers OK" || fail=1
 
 # Z3 (task 4.3) Fixed sacrifice order: as width decreases, segments disappear/compact in the exact 14-step order; the visible set is monotonic.
-echo "── Z3. fixed sacrifice order: diffstat→worktree→ctx→git→last-msg→7d→model→session-trunc→session-drop→5h-compact, monotonic"
+echo "── Z3. fixed sacrifice order: diffstat→worktree→ctx→git→last-msg→7d→model→5h-compact (11, 12: nothing), monotonic"
 z3bad=0
 has() { case "$1" in *"$2"*) echo y ;; *) echo n ;; esac; }   # $1=plain line $2=needle → y/n
-p200=$(run 200 "$JZ" | nocol); p130=$(run 130 "$JZ" | nocol); p120=$(run 120 "$JZ" | nocol)
-p110=$(run 110 "$JZ" | nocol); p95=$(run 95 "$JZ" | nocol);  p80=$(run 80 "$JZ" | nocol)
-# step 2/3: diffstat present full, gone by 130; worktree present full, gone by 130
+# The widths sit mid-way between the steps' thresholds for JZ, whose session_name takes no width (there is no session segment).
+p200=$(run 200 "$JZ" | nocol); p130=$(run 86 "$JZ" | nocol); p120=$(run 78 "$JZ" | nocol)
+p110=$(run 68 "$JZ" | nocol); p95=$(run 58 "$JZ" | nocol);  p80=$(run 40 "$JZ" | nocol)
+# step 2/3: diffstat present full, gone by 86; worktree present full, gone by 86
 [ "$(has "$p200" "[wt:wt1]")" = y ] || { echo "  ★ FAIL Z3 worktree absent at full width"; z3bad=1; }
-[ "$(has "$p130" "[wt:wt1]")" = n ] || { echo "  ★ FAIL Z3 worktree not dropped by C=130 (step 3)"; z3bad=1; }
-# step 4: ctx bar present full, collapsed by 130 (checked in Z2); step 5: git "grepo │"-as-right gone by 120 but last-msg still there
-[ "$(has "$p130" " main")" = y ] || { echo "  ★ FAIL Z3 git not present at C=130"; z3bad=1; }
-[ "$(has "$p120" " main")" = n ] || { echo "  ★ FAIL Z3 git not dropped by C=120 (step 5)"; z3bad=1; }
-[ "$(has "$p120" "19:38")" = y ] || { echo "  ★ FAIL Z3 last-msg dropped too early (before git): order violated at C=120"; z3bad=1; }
-# step 6: last-msg gone by 110; step 7: 7d "1D" gone by 95
-[ "$(has "$p110" "19:38")" = n ] || { echo "  ★ FAIL Z3 last-msg not dropped by C=110 (step 6)"; z3bad=1; }
-[ "$(has "$p110" "1D")" = y ]    || { echo "  ★ FAIL Z3 7d dropped before last-msg: order violated at C=110"; z3bad=1; }
-[ "$(has "$p95"  "1D")" = n ]    || { echo "  ★ FAIL Z3 7d quota not dropped by C=95 (step 7)"; z3bad=1; }
-# step 10: model fully gone by 80 (compact step 9 verified in Z2)
-[ "$(has "$p80" "Opus")" = n ]   || { echo "  ★ FAIL Z3 model not dropped by C=80 (step 10)"; z3bad=1; }
+[ "$(has "$p130" "[wt:wt1]")" = n ] || { echo "  ★ FAIL Z3 worktree not dropped by C=86 (step 3)"; z3bad=1; }
+# step 4: ctx bar present full, collapsed by 86 (checked in Z2); step 5: git "main" gone by 78 but last-msg still there
+[ "$(has "$p130" " main")" = y ] || { echo "  ★ FAIL Z3 git not present at C=86"; z3bad=1; }
+[ "$(has "$p120" " main")" = n ] || { echo "  ★ FAIL Z3 git not dropped by C=78 (step 5)"; z3bad=1; }
+[ "$(has "$p120" "19:38")" = y ] || { echo "  ★ FAIL Z3 last-msg dropped too early (before git): order violated at C=78"; z3bad=1; }
+# step 6: last-msg gone by 68; step 7: 7d "1D" gone by 58
+[ "$(has "$p110" "19:38")" = n ] || { echo "  ★ FAIL Z3 last-msg not dropped by C=68 (step 6)"; z3bad=1; }
+[ "$(has "$p110" "1D")" = y ]    || { echo "  ★ FAIL Z3 7d dropped before last-msg: order violated at C=68"; z3bad=1; }
+[ "$(has "$p95"  "1D")" = n ]    || { echo "  ★ FAIL Z3 7d quota not dropped by C=58 (step 7)"; z3bad=1; }
+[ "$(has "$p95" "Opus 4.8")" = y ] || { echo "  ★ FAIL Z3 model compacted before the 7d quota dropped: order violated at C=58"; z3bad=1; }
+# step 10: model fully gone by 40 (compact step 9 verified in Z2)
+[ "$(has "$p80" "Opus")" = n ]   || { echo "  ★ FAIL Z3 model not dropped by C=40 (step 10)"; z3bad=1; }
 [ "$z3bad" -eq 0 ] && echo "  Z3 segments vanish/compact in the fixed 14-step order, monotonically OK" || fail=1
 
-# Z4 (task 4.4) Shrink-before-drop: at a mid width the session is head-truncated with … (not dropped); JXLONG forces the right-truncation tier.
-echo "── Z4. shrink before drop: mid-width session is … -truncated (not vanished), junction │ retained"
-z4=$(run 120 "$JXLONG" | nocol); z4bad=0
-case "$z4" in *"a very"*) ;; *) echo "  ★ FAIL Z4 session vanished instead of truncating: [$z4]"; z4bad=1 ;; esac
-case "$z4" in *"…"*) ;; *) echo "  ★ FAIL Z4 no … truncation marker on the session: [$z4]"; z4bad=1 ;; esac
-case "$z4" in *"truncation"*) echo "  ★ FAIL Z4 session shown whole (not truncated) at C=120: [$z4]"; z4bad=1 ;; esac
-[ "$z4bad" -eq 0 ] && echo "  Z4 session truncates with … before being dropped OK" || fail=1
+# Z4 Steps 11 and 12 find nothing: they truncated and dropped the session segment, which no longer exists (change
+# drop-session-segment). JXLONG carries a session name far wider than the right half; at every width from 200 down to 20 no part of
+# it is on the line and nothing on the right is cut with …, so the right half only ever loses whole segments.
+echo "── Z4. steps 11 and 12 find nothing: a long session name never reaches the line and the right half is never … -truncated"
+z4bad=0
+for cols in $(seq 200 -5 20); do
+  z4=$(run "$cols" "$JXLONG" | nocol)
+  case "$z4" in *"very very"*|*"truncation"*) echo "  ★ FAIL Z4 C=$cols part of the session name is on the line: [$z4]"; z4bad=1 ;; esac
+  case "$z4" in *"…"*) echo "  ★ FAIL Z4 C=$cols something was … -truncated: [$z4]"; z4bad=1 ;; esac
+done
+[ "$z4bad" -eq 0 ] && echo "  Z4 200..20: no session name, no … on the line OK" || fail=1
 
 # Z5 (task 4.5) Core always remains: at the narrowest widths (incl. 1-2 col, perl present and absent) path basename + ctx% survive, single line.
 echo "── Z5. core always remains: path basename + ctx% kept at the narrowest widths (1-2 col pathological), single line, no crash"
@@ -2523,7 +2534,7 @@ rm -f "$qdir/claude-opus-4-8"
 printf '42%% green\n' > "$qdir/claude-opus-4-8"
 wide=$(qrun 200 "$J" | nocol)
 case "$wide" in *"TEAM"*"42%"*) ;; *) echo "  ★ FAIL wide line lost label or value: [$wide]"; qbad=1 ;; esac
-narrow=$(qrun 70 "$J" | nocol)
+narrow=$(qrun 55 "$J" | nocol)
 case "$narrow" in *"42%"*) echo "  ★ FAIL value survived a width that must drop it: [$narrow]"; qbad=1 ;; esac
 case "$narrow" in *TEAM*) ;; *) echo "  ★ FAIL label dropped before the value: [$narrow]"; qbad=1 ;; esac
 rm -f "$qdir/claude-opus-4-8"
@@ -3826,898 +3837,137 @@ else
 fi
 [ "$sub8bad" -eq 0 ] && echo "  SUB8 sample frame: no cache, fresh sandbox, reused 2 alone → identical to the base build; agents_top 2 → base line + [2 agents = 2 resumable] OK" || fail=1
 
-# PEER (change statusline-session-peer-id) The six-hex reference Claude Code's own agent listing shows in brackets after a session.
-# It is derived from the per-session registry record ~/.claude/sessions/<claude pid>.json — a file written by ANOTHER program, so it
-# is treated as hostile input: one field, string type only, and the only thing that can reach the line is a digest matching
-# ^[0-9a-f]{6}$. Every frame here goes through peerwrap.sh because the statusline's $PPID must be a KNOWN pid: a piped child's
-# parent IS the wrapper shell (probed), but wrapping that pipeline in $( ) inserts one more shell and shifts the pid by one — so the
-# wrapper plants the record under its own $$ and redirects each frame to a file instead of capturing it.
-echo "── PEER. SESSION-PEER-ID: [7921c3] ahead of the session name, derived from the session registry, silent on every failure"
-pbad=0
-PEERSESS="$FAKE_HOME/.claude/sessions"
-PEERCACHE="$FAKE_HOME/.claude/sl-peer-ref"
-PEERREF=7921c3
-# Fixed derivation vector: sha256("session:/tmp/cc-socks/88429.sock") starts with 7921c3 — the anchor every assert below leans on.
-# Recomputed here so the suite says so out loud if this machine's shasum ever disagrees with the constant.
-pvec=$(printf 'session:/tmp/cc-socks/88429.sock' | shasum -a 256 | cut -c1-6)
-[ "$pvec" = "$PEERREF" ] || { echo "  ★ FAIL PEER fixed vector: shasum gives [$pvec], want [$PEERREF]"; pbad=1; }
-
-cat > "$WORK/peerwrap.sh" <<'PW'
+# NOSESS (change drop-session-segment) The line has no session segment: neither the session name nor a bracketed six-hex
+# reference ever reaches it, before the session-name hook names a session or after, with or without a registry record; the
+# worktree segment stays. Every frame here goes through nswrap.sh, which plants a registry record under the wrapper's own $$
+# (the statusline's $PPID), so a build that still derived a reference from it would find it and show it.
+echo "── NOSESS. NO SESSION SEGMENT: no session name and no [six-hex] reference on the line, [wt:NAME] kept, every frame = the base build's empty-name, no-registry frame"
+nsbad=0
+# NOSESS-0 the pinned base build must be there, or every comparison below would compare the new build with nothing.
+[ "$NOSESSBASE_OK" = yes ] \
+  || { echo "  ★ FAIL NOSESS-0 the base build is missing (git archive $NOSESSBASE_REV failed and SL_NOSESSBASE_DIR is unset)"; nsbad=1; }
+NSREF=7921c3                           # sha256("session:/tmp/cc-socks/88429.sock") starts with 7921c3: what the base build derives
+NSPRE="Session-name-top-border-followup 實機確認"       # an auto title before the hook names the session: no reference in it
+NSHOOK="claude-76 [$NSREF] Subagents lifecycle and SendMessage gap"   # the name the hook sets
+NSH="$WORK/nshome"; mkdir -p "$NSH/.claude"
+mkdir -p "$WORK/nsreg"
+printf '%s\n' '{"sessionId":"5e6f","pid":4242,"cwd":"/x","name":"macos-54","messagingSocketPath":"/tmp/cc-socks/88429.sock","status":"idle"}' > "$WORK/nsreg/good.json"
+nshost='/tmp/cc-socks/'$'\033''[1mAAAAAAAA'$'\302\233''AAAAAAAA.sock'   # raw ESC and raw U+009B in the one field the base build read
+jq -cn --arg p "$nshost" '{messagingSocketPath:$p}' > "$WORK/nsreg/hostile.json"
+# Hermetic repository named "repo" whose tracked change renders "main* +12/-3", and a directory "notes" outside any repository.
+NSREPO="$WORK/ns/repo"; NSNOTES="$WORK/ns/notes"; mkdir -p "$NSREPO" "$NSNOTES"
+nsgit() { git -C "$NSREPO" -c user.name=sl-test -c user.email=sl-test@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+nsgit init -q >/dev/null 2>&1; nsgit symbolic-ref HEAD refs/heads/main
+seq 1 20 > "$NSREPO/list.txt"; nsgit add list.txt; nsgit commit -q --no-verify -m base >/dev/null 2>&1
+{ seq 4 20; seq 101 112; } > "$NSREPO/list.txt"      # three lines removed, twelve added
+git -C "$NSNOTES" rev-parse --git-dir >/dev/null 2>&1 && { echo "  ★ FAIL NOSESS-0 [$NSNOTES] sits inside a git repository"; nsbad=1; }
+nsjson() {  # $1=cwd $2=session_name $3=worktree name ("" = none) → frame JSON with no rate limits, transcript or last-msg (time-invariant)
+  jq -cn --arg cwd "$1" --arg sn "$2" --arg wt "$3" '
+    { workspace:{current_dir:$cwd, project_dir:$cwd}, model:{display_name:"Opus 4.8 (1M context)"},
+      context_window:{used_percentage:6}, session_id:"ns-selftest", session_name:$sn }
+    + (if $wt == "" then {} else {worktree:{name:$wt}} end)'
+}
+cat > "$WORK/nswrap.sh" <<'NW'
 #!/bin/bash
-# Render frames whose claude pid is THIS script's $$, so the test controls which registry record the statusline will look for.
-# $1=SL root $2=fake HOME $3=registry payload file ("-" plants no record) $4=space-separated COLUMNS list $5=statusline JSON
-# $6=warm (1 = render one cold frame first and wait for the cache to catch up with the record, 0 = go straight to the sweep)
-# $7=output prefix $8=optional second payload: swap it in with a strictly newer mtime, then render two more frames
-# ("@touch" = keep the record's bytes and only move its mtime forward by more than one second)
-# $9=symlink fixture ("-" none / "entry" = the cache ENTRY is a symlink / "dir" = the whole cache DIRECTORY is a symlink)
-# ${10}=what that symlink points at ${11}=COLUMNS of the two frames after the swap (default 200)
-sl=$1; home=$2; payload=$3; colslist=$4; json=$5; warm=$6; out=$7; payload2=${8:-}; sym=${9:--}; symbase=${10:-}; rcols=${11:-200}
-reg="$home/.claude/sessions/$$.json"
-cache="$home/.claude/sl-peer-ref/$$"
+# Render frames whose claude pid is THIS script's $$. $1=build root $2=HOME $3=registry payload file ("-" plants none)
+# $4=space-separated COLUMNS list $5=statusline JSON $6=output prefix → $6.c<COLUMNS> (+ .err, .rc) and $6.f1, a first frame
+# rendered before the list. With a record planted, the list waits up to 2 s for a peer cache entry to appear, which is what a
+# build that derives the reference writes after its first frame; the build under test never writes one, so it waits it out.
+sl=$1; home=$2; payload=$3; colslist=$4; json=$5; out=$6
 rm -rf "$home/.claude/sessions" "$home/.claude/sl-peer-ref"
 mkdir -p "$home/.claude/sessions"
-[ "$payload" = "-" ] || cp "$payload" "$reg"
-case "$sym" in
-    entry)     mkdir -p "$home/.claude/sl-peer-ref"; printf 'deadbe\n' > "$symbase"; ln -s "$symbase" "$cache" ;;
-    dir)       mkdir -p "$symbase"; printf 'deadbe\n' > "$symbase/$$"; ln -s "$symbase" "$home/.claude/sl-peer-ref" ;;
-    plainfile) printf 'not-a-directory\n' > "$home/.claude/sl-peer-ref" ;;
-    entrydir)  mkdir -p "$cache"; printf 'sentinel\n' > "$cache/keep" ;;
-esac
-peersnap() {   # every path the cache lives on, with inode/mtime/size/mode: one cmp then answers "did ANY frame touch it"
-    if [ -n "$symbase" ]; then find "$home/.claude/sl-peer-ref" "$symbase" 2>/dev/null
-    else                        find "$home/.claude/sl-peer-ref" 2>/dev/null; fi \
-    | sort | while IFS= read -r f; do stat -f '%N %i %m %z %p' "$f" 2>/dev/null; done
-}
-printf '%s\n' "$$" > "$out.pid"
+[ "$payload" = "-" ] || cp "$payload" "$home/.claude/sessions/$$.json"
 frame() {   # $1=COLUMNS $2=output file
     printf '%s' "$json" | env COLUMNS="$1" HOME="$home" bash "$sl/statusline-command.sh" > "$2" 2> "$2.err"
     printf '%s\n' "$?" > "$2.rc"
 }
-settle() {  # wait out the detached job: the entry must exist AND no longer be older than the record it comes from. Waiting only
-            # for existence would let the re-derivation case read the PREVIOUS value and pass for the wrong reason.
-    local n=0
-    while [ "$n" -lt 20 ]; do
-        [ -s "$cache" ] && [ ! "$reg" -nt "$cache" ] && return 0
-        sleep 0.1; n=$((n+1))
-    done
-}
-set -- $colslist
-if [ "$warm" != 0 ]; then frame "$1" "$out.f1"; settle; fi
-stat -f '%i' "$cache" > "$out.ino1" 2>/dev/null
-peersnap > "$out.snap1"
+frame 200 "$out.f1"
+if [ "$payload" != "-" ]; then
+    n=0; while [ "$n" -lt 20 ] && [ ! -s "$home/.claude/sl-peer-ref/$$" ]; do sleep 0.1; n=$((n+1)); done
+fi
 for c in $colslist; do frame "$c" "$out.c$c"; done
-sleep 0.3                          # a job wrongly forked by the sweep would land in this window and show up below
-stat -f '%i' "$cache" > "$out.ino2" 2>/dev/null
-peersnap > "$out.snap2"
-ls -A "$home/.claude/sl-peer-ref" > "$out.entries" 2>/dev/null
-if [ -n "$payload2" ]; then
-    sleep 1.1                      # the entry is judged stale by mtime, and bash's -nt on this platform compares whole seconds
-    case "$payload2" in @touch) touch "$reg" ;; *) cp "$payload2" "$reg" ;; esac
-    frame "$rcols" "$out.r1"       # the frame that notices the record is newer than the entry; derivation restarted
-    settle
-    frame "$rcols" "$out.r2"       # the next frame: the re-derived reference
-fi
-PW
-
-peerrun() {  # $1=payload|"-" $2=COLUMNS list $3=json $4=warm $5=second payload|"" $6=symlink mode|"-" $7=symlink target|""
-  bash "$WORK/peerwrap.sh" "$SL" "$FAKE_HOME" "$1" "$2" "$3" "$4" "$WORK/peer" "${5:-}" "${6:--}" "${7:-}"
-  PEERPID=$(cat "$WORK/peer.pid" 2>/dev/null)
+sleep 0.3                          # a detached job forked by the frames would land in this window and show up as a cache entry
+ls -A "$home/.claude/sl-peer-ref" > "$out.entries" 2>/dev/null || : > "$out.entries"
+[ -e "$home/.claude/sl-peer-ref" ] && printf 'present\n' > "$out.peerdir" || printf 'absent\n' > "$out.peerdir"
+NW
+nswrap() { bash "$WORK/nswrap.sh" "$@"; }   # nswrap.sh's arguments
+nsframe() {  # $1=frame file $2=COLUMNS $3=label → one line within the drawable width, empty stderr, exit status 0
+  [ "$(grep -c '' "$1")" = 1 ] || { echo "  ★ FAIL $3: $(grep -c '' "$1") lines, want 1"; nsbad=1; }
+  [ "$2" = 0 ] || [ "$(vw < "$1")" -le $(( $2 - EDGE_PAD )) ] || { echo "  ★ FAIL $3: width $(vw < "$1") exceeds the drawable $(( $2 - EDGE_PAD ))"; nsbad=1; }
+  [ ! -s "$1.err" ] || { echo "  ★ FAIL $3: stderr [$(cat "$1.err")]"; nsbad=1; }
+  [ "$(cat "$1.rc" 2>/dev/null)" = 0 ] || { echo "  ★ FAIL $3: exit status $(cat "$1.rc" 2>/dev/null)"; nsbad=1; }
 }
-peerplain() { nocol < "$WORK/peer.c$1"; }   # $1=COLUMNS → that frame's line with SGR stripped
+nsclean() {  # $1=label $2=plain line $3=session name → no bracketed six-hex token and no word of the name's title on the line
+  case "$2" in *\[[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]\]*) echo "  ★ FAIL $1 a [six-hex] reference is on the line: [$2]"; nsbad=1 ;; esac
+  case "$2" in *Session-name-top-border*|*Subagents*|*claude-76*|*"實機確認"*) echo "  ★ FAIL $1 part of the session name [$3] is on the line: [$2]"; nsbad=1 ;; esac
+}
 
-# Registry payloads. good/good2 are well-formed records; the rest are the failure modes the degradation requirement enumerates.
-mkdir -p "$WORK/peerreg" "$WORK/peerfake"
-printf '%s\n' '{"sessionId":"5e6f","pid":4242,"cwd":"/x","name":"macos-54","messagingSocketPath":"/tmp/cc-socks/88429.sock","status":"idle"}' > "$WORK/peerreg/good.json"
-printf '%s\n' '{"messagingSocketPath":"/tmp/cc-socks/99999.sock"}' > "$WORK/peerreg/good2.json"
-printf '%s\n' '{ this is not json at all' > "$WORK/peerreg/badjson.json"
-printf '%s\n' '{"messagingSocketPath":88429}' > "$WORK/peerreg/number.json"
-printf '%s\n' '{"sessionId":"5e6f","name":"macos-54"}' > "$WORK/peerreg/nofield.json"
-printf '%s\n' '{"messagingSocketPath":""}' > "$WORK/peerreg/emptystr.json"
-# Hostile socket paths, both carrying a raw ESC and a raw U+009B (8-bit CSI) — the exact bytes the SGR invariant exists to keep out.
-# One is short enough to be used whole, so the WHITELIST (not the length cap) is what keeps the line clean; the other is 4 KB, past
-# the 256-character cap every external string gets, with its control bytes deliberately beyond the cap so the expected digest below
-# can be computed with plain byte slicing.
-phost='/tmp/cc-socks/'$'\033''[1mAAAAAAAA'$'\302\233''AAAAAAAA.sock'
-jq -cn --arg p "$phost" '{messagingSocketPath:$p}' > "$WORK/peerreg/hostile.json"
-phost4k="/tmp/cc-socks/$(awk 'BEGIN{s="";while(length(s)<4000)s=s "A";print substr(s,1,4000)}')"$'\033'"[1m"$'\302\233'".sock"
-jq -cn --arg p "$phost4k" '{messagingSocketPath:$p}' > "$WORK/peerreg/hostile4k.json"
-phostref=$(printf '%s' "session:$phost" | shasum -a 256 | cut -c1-6)
-phost4kref=$(printf '%s' "session:$(printf '%s' "$phost4k" | head -c 256)" | shasum -a 256 | cut -c1-6)
-# Counting shim for the ONE jq call this capability makes: the derivation job's read of the registry record. parse_input's jq runs
-# on every frame and would drown the signal, so only a program mentioning the field name is counted. This is how "the frame did not
-# start a job" is asserted for shapes that leave no trace on disk when the job fails.
-JQREAL=$(command -v jq)
-mkdir -p "$WORK/countbin"
-{ printf '#!/bin/sh\n'
-  printf 'case "$*" in *messagingSocketPath*) printf x >> "%s" ;; esac\n' "$WORK/jqcount"
-  printf 'exec %s "$@"\n' "$JQREAL"
-} > "$WORK/countbin/jq"
-chmod +x "$WORK/countbin/jq"
-jqcount() { [ -f "$WORK/jqcount" ] && wc -c < "$WORK/jqcount" | tr -d ' ' || printf 0; }
-
-# No SHA-256 tool reachable from the frame (its own dir, so test M's failing perl stub does not ride along and change truncation).
-mkdir -p "$WORK/nosha"
-printf '#!/bin/sh\nexit 127\n' > "$WORK/nosha/shasum";  chmod +x "$WORK/nosha/shasum"
-printf '#!/bin/sh\nexit 127\n' > "$WORK/nosha/openssl"; chmod +x "$WORK/nosha/openssl"
-
-# Time-invariant fixtures: no rate_limits, no transcript, no last-msg record for this session id, so the whole line is a pure
-# function of the width and the registry — which is what makes the byte-identical comparisons below meaningful rather than flaky.
-JPEER=$(jq -cn --arg cwd "$GREPO" --arg proj "$GREPO" '
-  { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus 4.8 (1M context)"},
-    context_window:{used_percentage:6}, session_id:"peer-selftest", session_name:"my-session" }')
-JPEERNONAME=$(jq -cn --arg cwd "$GREPO" --arg proj "$GREPO" '
-  { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus 4.8 (1M context)"},
-    context_window:{used_percentage:6}, session_id:"peer-selftest", session_name:"" }')
-JPEERLONG=$(jq -cn --arg cwd "$GREPO" --arg proj "$GREPO" '
-  { workspace:{current_dir:$cwd, project_dir:$proj}, model:{display_name:"Opus 4.8 (1M context)"},
-    context_window:{used_percentage:6}, session_id:"peer-selftest",
-    session_name:"a very very very very very very long session name that forces right truncation" }')
-
-# PEER-1 harness self-check: the record must land on the path the statusline actually looks at. Asserting the file exists is not
-# enough — that only proves the WRAPPER wrote it. The cache entry keyed by the same pid is written by the statusline's own detached
-# job, so its presence is what proves both sides agree on the pid; without it this section could go green for the wrong reason.
-peerrun "$WORK/peerreg/good.json" "200" "$JPEER" 1
-if [ -z "${PEERPID:-}" ] || [ ! -f "$PEERSESS/$PEERPID.json" ]; then
-  echo "  ★ FAIL PEER-1 registry record was not planted at \$HOME/.claude/sessions/<pid>.json"; pbad=1
-fi
-[ -f "$PEERCACHE/$PEERPID" ] || { echo "  ★ FAIL PEER-1 statusline never resolved pid $PEERPID (no cache entry) — pid plumbing, not display"; pbad=1; }
-
-# PEER-2 the fixed vector on the line, ahead of the name and still the rightmost segment; and the session's FIRST frame does not
-# carry it, because derivation is detached — that cold frame renders exactly like a build without the capability.
-p2=$(peerplain 200)
-case "$p2" in *"[$PEERREF] my-session") ;; *) echo "  ★ FAIL PEER-2 line does not end with [$PEERREF] my-session: [$p2]"; pbad=1 ;; esac
-case "$p2" in *" │ [$PEERREF] my-session") ;; *) echo "  ★ FAIL PEER-2 reference is not at the head of the rightmost segment: [$p2]"; pbad=1 ;; esac
-pf1=$(nocol < "$WORK/peer.f1")
-case "$pf1" in *"[$PEERREF]"*) echo "  ★ FAIL PEER-2 the first frame of a session already showed a reference: [$pf1]"; pbad=1 ;; esac
-case "$pf1" in *"my-session") ;; *) echo "  ★ FAIL PEER-2 the first frame lost the session name: [$pf1]"; pbad=1 ;; esac
-
-# PEER-3 an empty session name now renders the bracketed reference alone, where the same input previously produced no segment at all.
-peerrun "$WORK/peerreg/good.json" "200" "$JPEERNONAME" 1
-p3=$(peerplain 200)
-case "$p3" in *" │ [$PEERREF]") ;; *) echo "  ★ FAIL PEER-3 empty name did not render [$PEERREF] as its own segment: [$p3]"; pbad=1 ;; esac
-case "$p3" in *"my-session"*) echo "  ★ FAIL PEER-3 a name appeared in the empty-name frame: [$p3]"; pbad=1 ;; esac
-
-# PEER-4 every failure mode degrades to TODAY's line, byte for byte, with a clean stderr and exit 0. The no-registry frame is the
-# reference: a build without this capability can only produce that line, so byte-equality with it IS the degradation requirement.
-peerrun "-" "200" "$JPEER" 0
-cp "$WORK/peer.c200" "$WORK/peer.baseline"
-[ -d "$PEERCACHE" ] && { echo "  ★ FAIL PEER-4 no registry record, yet a cache directory was created"; pbad=1; }
-for pcase in badjson number nofield emptystr; do
-  peerrun "$WORK/peerreg/$pcase.json" "200" "$JPEER" 1
-  cmp -s "$WORK/peer.baseline" "$WORK/peer.c200" \
-    || { echo "  ★ FAIL PEER-4 [$pcase] frame differs from the no-registry frame: [$(peerplain 200)]"; pbad=1; }
-  [ -s "$WORK/peer.c200.err" ] && { echo "  ★ FAIL PEER-4 [$pcase] wrote to stderr: [$(cat "$WORK/peer.c200.err")]"; pbad=1; }
-  [ "$(cat "$WORK/peer.c200.rc")" = 0 ] || { echo "  ★ FAIL PEER-4 [$pcase] exit code $(cat "$WORK/peer.c200.rc")"; pbad=1; }
+# NOSESS-1 a session before the hook names it and after: with the registry record planted (the base build derives [7921c3] from it
+# and shows it from the second frame on), neither the reference nor the name is on the line, first frame included; the right half
+# is exactly the git segment, or the git and worktree segments, with nothing after them.
+for ns1 in "$NSPRE" "$NSHOOK"; do
+  nswrap "$SL" "$NSH" "$WORK/nsreg/good.json" "200" "$(nsjson "$NSREPO" "$ns1" "")" "$WORK/ns1"
+  nsframe "$WORK/ns1.c200" 200 "NOSESS-1 [$ns1]"
+  for f in f1 c200; do nsclean "NOSESS-1 [$ns1] frame $f" "$(nocol < "$WORK/ns1.$f")" "$ns1"; done
+  o=$(nocol < "$WORK/ns1.c200")
+  case "$o" in *"  main* +12/-3") ;; *) echo "  ★ FAIL NOSESS-1 [$ns1] right half is not exactly [main* +12/-3]: [$o]"; nsbad=1 ;; esac
+  nswrap "$SL" "$NSH" "$WORK/nsreg/good.json" "200" "$(nsjson "$NSREPO" "$ns1" feature)" "$WORK/ns1"
+  nsframe "$WORK/ns1.c200" 200 "NOSESS-1 [$ns1, worktree feature]"
+  o=$(nocol < "$WORK/ns1.c200")
+  nsclean "NOSESS-1 [$ns1, worktree feature]" "$o" "$ns1"
+  case "$o" in *"  main* +12/-3 │ [wt:feature]") ;; *) echo "  ★ FAIL NOSESS-1 [$ns1, worktree feature] the line does not end with [main* +12/-3 │ [wt:feature]]: [$o]"; nsbad=1 ;; esac
 done
-( PATH="$WORK/nosha:$PATH"; peerrun "$WORK/peerreg/good.json" "200" "$JPEER" 1 )   # subshell: the shim must not outlive this case
-cmp -s "$WORK/peer.baseline" "$WORK/peer.c200" \
-  || { echo "  ★ FAIL PEER-4 [no sha256 tool] frame differs from the no-registry frame: [$(peerplain 200)]"; pbad=1; }
-[ -s "$WORK/peer.c200.err" ] && { echo "  ★ FAIL PEER-4 [no sha256 tool] wrote to stderr"; pbad=1; }
-[ "$(cat "$WORK/peer.c200.rc")" = 0 ] || { echo "  ★ FAIL PEER-4 [no sha256 tool] exit code $(cat "$WORK/peer.c200.rc")"; pbad=1; }
+nswrap "$SL" "$NSH" "$WORK/nsreg/good.json" "200" "$(nsjson "$NSNOTES" "$NSPRE" "")" "$WORK/ns1"
+o=$(nocol < "$WORK/ns1.c200")
+nsclean "NOSESS-1 [no repository]" "$o" "$NSPRE"
+case "$o" in "notes │ "*" 6%") ;; *) echo "  ★ FAIL NOSESS-1 [no repository] the line is not the left half alone: [$o]"; nsbad=1 ;; esac
 
-# PEER-5 the fourth external source satisfies the only-our-SGR invariant by construction, not by filtering: whatever the record
-# holds, the sole contribution it can make to the line is a six-hex digest OF it. Not one byte of the value itself may appear.
-for pcase in "hostile $phostref" "hostile4k $phost4kref"; do
-  set -- $pcase
-  peerrun "$WORK/peerreg/$1.json" "200" "$JPEER" 1
-  p5=$(peerplain 200)
-  case "$p5" in *"[$2] my-session") ;; *) echo "  ★ FAIL PEER-5 [$1] did not yield its digest [$2]: [$p5]"; pbad=1 ;; esac
-  case "$p5" in *AAAA*) echo "  ★ FAIL PEER-5 [$1] registry text reached the line: [$p5]"; pbad=1 ;; esac
-  grep -q $'\302\233' "$WORK/peer.c200" && { echo "  ★ FAIL PEER-5 [$1] the record's U+009B reached the terminal"; pbad=1; }
-  [ "$(grep -c '' "$WORK/peer.c200")" -eq 1 ] || { echo "  ★ FAIL PEER-5 [$1] broke the single-line invariant"; pbad=1; }
-  p5w=$(vw < "$WORK/peer.c200"); [ "$p5w" -le $((200-EDGE_PAD)) ] || { echo "  ★ FAIL PEER-5 [$1] width $p5w exceeds drawable"; pbad=1; }
+# NOSESS-2 no derivation: after first frames and a sweep with a registry record planted, no peer cache directory exists, so no
+# frame derived, cached or started a job for a reference. A hostile record (raw ESC and U+009B in the socket path) changes nothing:
+# every frame equals the frame with no record at all.
+nswrap "$SL" "$NSH" "$WORK/nsreg/good.json" "200 90" "$(nsjson "$NSREPO" "$NSHOOK" "")" "$WORK/ns2"
+[ "$(cat "$WORK/ns2.peerdir")" = absent ] || { echo "  ★ FAIL NOSESS-2 a peer cache was created: [$(cat "$WORK/ns2.entries")]"; nsbad=1; }
+nswrap "$SL" "$NSH" "$WORK/nsreg/hostile.json" "200 90 44" "$(nsjson "$NSREPO" "$NSPRE" "")" "$WORK/ns2h"
+nswrap "$SL" "$NSH" - "200 90 44" "$(nsjson "$NSREPO" "$NSPRE" "")" "$WORK/ns2n"
+for c in 200 90 44; do
+  nsframe "$WORK/ns2h.c$c" "$c" "NOSESS-2 [hostile record] C=$c"
+  cmp -s "$WORK/ns2h.c$c" "$WORK/ns2n.c$c" || { echo "  ★ FAIL NOSESS-2 [hostile record] C=$c differs from the frame with no record: [$(nocol < "$WORK/ns2h.c$c")] vs [$(nocol < "$WORK/ns2n.c$c")]"; nsbad=1; }
 done
 
-# PEER-6 truncation is all-or-nothing for the reference. A half-rendered "[7921" reads as a DIFFERENT session, so at every width the
-# reference is either complete or wholly absent — and there is a width band where it survives while the NAME is what gets cut.
-# The band where the reference stops fitting is only a few columns wide, so it is swept one column at a time: a coarse sweep
-# steps over the exact widths where a cut would land inside the token and the case goes green having tested nothing.
-pcols="160 150 140 130 125 120 115 110 105 100 95 90 85 80 75 70 65 60 55 50 48 46 44 42 40 38 36 34 33 32 31 30 29 28 27 26 25 24 23 22 21 20 19 18"
-peerrun "$WORK/peerreg/good.json" "$pcols" "$JPEERLONG" 1
-ptrunc=0
-for c in $pcols; do
-  pl=$(peerplain "$c")
-  case "$pl" in
-    *"[$PEERREF]"*)
-      case "$pl" in *"…"*) case "$pl" in *"forces right truncation") ;; *) ptrunc=1 ;; esac ;; esac ;;
-    *"["*) echo "  ★ FAIL PEER-6 partial reference at C=$c: [$pl]"; pbad=1 ;;
-  esac
-  [ "$(grep -c '' "$WORK/peer.c$c")" -eq 1 ] || { echo "  ★ FAIL PEER-6 C=$c not a single line"; pbad=1; }
-  pw=$(vw < "$WORK/peer.c$c"); [ "$pw" -le $((c-EDGE_PAD)) ] || { echo "  ★ FAIL PEER-6 C=$c width $pw exceeds drawable"; pbad=1; }
-done
-[ "$ptrunc" -eq 1 ] || { echo "  ★ FAIL PEER-6 no width kept the whole reference while truncating the name (shrink before drop)"; pbad=1; }
-
-# PEER-7 the cache is derived data and it enumerates which sessions are open on this machine: owner-only, two lines (the reference
-# and the socket string it was hashed from), and never authoritative over a newer registry record that names another socket: a
-# reused pid whose record names a different socket must not inherit the previous session's reference.
-peerrun "$WORK/peerreg/good.json" "200" "$JPEER" 1 "$WORK/peerreg/good2.json"
-pref2=$(printf '%s' "session:/tmp/cc-socks/99999.sock" | shasum -a 256 | cut -c1-6)
-pperm=$(stat -f '%Lp' "$PEERCACHE" 2>/dev/null); [ "$pperm" = 700 ] || { echo "  ★ FAIL PEER-7 cache dir mode $pperm != 700"; pbad=1; }
-pperm=$(stat -f '%Lp' "$PEERCACHE/$PEERPID" 2>/dev/null); [ "$pperm" = 600 ] || { echo "  ★ FAIL PEER-7 cache entry mode $pperm != 600"; pbad=1; }
-printf '%s\n%s\n' "$pref2" /tmp/cc-socks/99999.sock | cmp -s - "$PEERCACHE/$PEERPID" \
-  || { echo "  ★ FAIL PEER-7 cache entry is not exactly the two lines [$pref2] [/tmp/cc-socks/99999.sock]: [$(tr '\n' '|' < "$PEERCACHE/$PEERPID" 2>/dev/null)]"; pbad=1; }
-pr1=$(nocol < "$WORK/peer.r1"); pr2=$(nocol < "$WORK/peer.r2")
-case "$pr1" in *"[$PEERREF]"*) echo "  ★ FAIL PEER-7 stale reference displayed after the record changed: [$pr1]"; pbad=1 ;; esac
-case "$pr2" in *"[$pref2] my-session") ;; *) echo "  ★ FAIL PEER-7 reference not re-derived from the newer record (want [$pref2]): [$pr2]"; pbad=1 ;; esac
-
-# PEER-8 the pid guard. The registry path is built from $PPID, so a value that is not a plain decimal number must stop the whole
-# path dead — before any file test, any directory creation, any job. Called directly (the frame can only ever supply a real pid),
-# with a record planted under the bogus pid so that a missing guard would visibly start a job and create the cache directory.
-rm -rf "$PEERSESS" "$PEERCACHE"; mkdir -p "$PEERSESS"
-cp "$WORK/peerreg/good.json" "$PEERSESS/12x34.json"
-pguard=$(env HOME="$FAKE_HOME" bash -c '
-  . "$1/lib/collect.sh"
-  now=1700000000
-  for p in "12x34" "" "-1" "9 9" "042 " ; do read_peer_ref "$p"; printf "[%s]" "$peer_ref"; done' _ "$SL")
-sleep 0.4
-[ "$pguard" = "[][][][][]" ] || { echo "  ★ FAIL PEER-8 a non-decimal pid produced a reference: [$pguard]"; pbad=1; }
-[ -d "$PEERCACHE" ] && { echo "  ★ FAIL PEER-8 a non-decimal pid still started a derivation job (cache directory created)"; pbad=1; }
-rm -rf "$PEERSESS"
-
-# PEER-9 negative caching. A record that can never yield a reference (unparseable, wrong type, field absent) must be resolved ONCE:
-# without a cached "no reference" marker every single frame re-forks a detached jq+shasum job that is guaranteed to fail, which both
-# never converges and, on a large unparseable record, steals enough CPU to push the FOREGROUND past its 2 ms budget.
-peerrun "$WORK/peerreg/badjson.json" "200 199 198" "$JPEER" 1
-pn=$(grep -c '' "$WORK/peer.entries" 2>/dev/null)
-[ "$pn" = 1 ] || { echo "  ★ FAIL PEER-9 cache holds $pn entries after four frames, want exactly 1 (leftover temp files or re-derivation)"; pbad=1; }
-[ "$(cat "$PEERCACHE/$PEERPID" 2>/dev/null)" = "-" ] || { echo "  ★ FAIL PEER-9 no-reference marker not written: [$(cat "$PEERCACHE/$PEERPID" 2>/dev/null)]"; pbad=1; }
-cmp -s "$WORK/peer.ino1" "$WORK/peer.ino2" \
-  || { echo "  ★ FAIL PEER-9 the entry was rewritten by a later frame (inode changed) — the failed derivation is not cached"; pbad=1; }
-cmp -s "$WORK/peer.baseline" "$WORK/peer.c200" \
-  || { echo "  ★ FAIL PEER-9 the marker changed the rendered line: [$(peerplain 200)]"; pbad=1; }
-pk=0; while [ "$pk" -lt 20 ] && pgrep -f "$SL/statusline-command.sh" >/dev/null 2>&1; do sleep 0.1; pk=$((pk+1)); done
-pgrep -f "$SL/statusline-command.sh" >/dev/null 2>&1 && { echo "  ★ FAIL PEER-9 a derivation job outlived its frames by more than 2s"; pbad=1; }
-
-# PEER-10 the cache is ours; a symlink in it is not. Following one hands whoever planted it the value that names this session to
-# other software (verified: a link pointing at a file holding "deadbe" put [deadbe] on the line). Defense in depth — planting it
-# needs write access to ~/.claude, which also buys the registry record itself — so both the entry and the directory refuse links.
-for pcase in "entry $WORK/peerfake/entry" "dir $WORK/peerfake/dir"; do
-  set -- $pcase
-  rm -rf "$WORK/peerfake"; mkdir -p "$WORK/peerfake"; rm -f "$WORK/jqcount"
-  ( PATH="$WORK/countbin:$PATH"; peerrun "$WORK/peerreg/good.json" "200 199 198" "$JPEER" 0 "" "$1" "$2" )
-  cmp -s "$WORK/peer.baseline" "$WORK/peer.c200" \
-    || { echo "  ★ FAIL PEER-10 [$1 symlink] followed into the link: [$(peerplain 200)]"; pbad=1; }
-  case "$(peerplain 200)" in *deadbe*) echo "  ★ FAIL PEER-10 [$1 symlink] planted value reached the line"; pbad=1 ;; esac
-  cmp -s "$WORK/peer.snap1" "$WORK/peer.snap2" \
-    || { echo "  ★ FAIL PEER-10 [$1 symlink] the cache path was modified by a frame"; pbad=1; }
-  [ "$(jqcount)" = 0 ] || { echo "  ★ FAIL PEER-10 [$1 symlink] started $(jqcount) derivation job(s) instead of none"; pbad=1; }
-done
-
-# PEER-11 the cache path may also be the WRONG KIND of thing, which is not an attack, just a mess someone left behind — and the
-# two shapes fail in opposite directions. A regular file where the directory belongs makes every mkdir -p fail, so the marker can
-# never land and every frame re-forks a job that cannot possibly finish. A directory where the ENTRY belongs makes [ -f ] false
-# forever, which re-forks the same way AND lets "mv -f $tmp $dest" bury one temp file inside that directory per frame. Both must be
-# treated exactly like a symlink: read nothing, start nothing, write nothing.
-for pcase in plainfile entrydir; do
-  rm -rf "$WORK/peerfake"; mkdir -p "$WORK/peerfake"; rm -f "$WORK/jqcount"
-  ( PATH="$WORK/countbin:$PATH"; peerrun "$WORK/peerreg/good.json" "200 199 198" "$JPEER" 0 "" "$pcase" "" )
-  cmp -s "$WORK/peer.baseline" "$WORK/peer.c200" \
-    || { echo "  ★ FAIL PEER-11 [$pcase] frame differs from the no-registry frame: [$(peerplain 200)]"; pbad=1; }
-  cmp -s "$WORK/peer.snap1" "$WORK/peer.snap2" \
-    || { echo "  ★ FAIL PEER-11 [$pcase] a frame modified the cache path (temp file left behind, or the target rewritten)"; pbad=1; }
-  [ "$(jqcount)" = 0 ] || { echo "  ★ FAIL PEER-11 [$pcase] three frames started $(jqcount) doomed derivation job(s), one per frame"; pbad=1; }
-done
-[ "$(cat "$PEERCACHE" 2>/dev/null)" = "not-a-directory" ] || [ ! -f "$PEERCACHE" ] \
-  || { echo "  ★ FAIL PEER-11 the plain file standing in for the cache directory was rewritten"; pbad=1; }
-# The writer's own destination guard, exercised directly. The foreground now refuses these shapes before any job starts, so a frame
-# can no longer reach the writer with a bad destination — except by racing it, since the shape can change after the frame looked.
-# Called directly so the guard is pinned on its own rather than riding on the foreground's.
-rm -rf "$PEERSESS" "$PEERCACHE"; mkdir -p "$PEERSESS" "$PEERCACHE/4242"
-cp "$WORK/peerreg/good.json" "$PEERSESS/4242.json"
-printf 'sentinel\n' > "$PEERCACHE/4242/keep"
-env HOME="$FAKE_HOME" bash -c '. "$1/lib/collect.sh"; peer_ref_update 4242 1700000000' _ "$SL" >/dev/null 2>&1
-[ "$(ls -A "$PEERCACHE/4242" | tr '\n' ' ')" = "keep " ] \
-  || { echo "  ★ FAIL PEER-11 the writer moved its temp file into a directory standing where the entry belongs: [$(ls -A "$PEERCACHE/4242" | tr '\n' ' ')]"; pbad=1; }
-# ...and a symlink standing there. `-e` and `-f` both FOLLOW links, so a shape test built only from those two accepts a link to a
-# regular file and rejects only a dangling one; "mv -f" then replaces the LINK, which is still replacing something we did not
-# create. The target's bytes are never written through, so this is tidiness of ownership rather than a leak — but the writer says
-# it does not replace what it did not create, so it must not.
-printf 'deadbe\n' > "$WORK/peerfake/wtarget"
-ln -s "$WORK/peerfake/wtarget"  "$PEERCACHE/4243"     # link to a regular file: passes -e and -f
-ln -s "$WORK/peerfake/nothing"  "$PEERCACHE/4244"     # dangling link: fails -e and -f, but is still not ours to replace
-cp "$WORK/peerreg/good.json" "$PEERSESS/4243.json"; cp "$WORK/peerreg/good.json" "$PEERSESS/4244.json"
-pw43=$(stat -f '%i %p' "$PEERCACHE/4243"); pw44=$(stat -f '%i %p' "$PEERCACHE/4244")
-env HOME="$FAKE_HOME" bash -c '. "$1/lib/collect.sh"; peer_ref_update 4243 1700000000; peer_ref_update 4244 1700000000' _ "$SL" >/dev/null 2>&1
-for pl in 4243 4244; do
-  [ -L "$PEERCACHE/$pl" ] || { echo "  ★ FAIL PEER-11 the writer replaced the symlink at entry $pl with a file of its own"; pbad=1; }
-done
-[ "$(stat -f '%i %p' "$PEERCACHE/4243" 2>/dev/null)" = "$pw43" ] || { echo "  ★ FAIL PEER-11 entry 4243 (link to a regular file) was rewritten"; pbad=1; }
-[ "$(stat -f '%i %p' "$PEERCACHE/4244" 2>/dev/null)" = "$pw44" ] || { echo "  ★ FAIL PEER-11 entry 4244 (dangling link) was rewritten"; pbad=1; }
-[ "$(cat "$WORK/peerfake/wtarget")" = deadbe ] || { echo "  ★ FAIL PEER-11 the writer wrote through the symlink into its target"; pbad=1; }
-[ "$(ls -A "$PEERCACHE" | sort | tr '\n' ' ')" = "4242 4243 4244 " ] \
-  || { echo "  ★ FAIL PEER-11 the writer left something behind: [$(ls -A "$PEERCACHE" | sort | tr '\n' ' ')]"; pbad=1; }
-# The writer's exit status is its own, not whatever the pruning walk's last comparison happened to leave behind.
-rm -rf "$PEERCACHE"; mkdir -p "$PEERCACHE"
-cp "$WORK/peerreg/good.json" "$PEERSESS/4245.json"
-env HOME="$FAKE_HOME" bash -c '. "$1/lib/collect.sh"; peer_ref_update 4245 1700000000' _ "$SL" >/dev/null 2>&1
-pwrc=$?
-[ "$pwrc" = 0 ] || { echo "  ★ FAIL PEER-11 the writer returned $pwrc after a successful derivation"; pbad=1; }
-printf '%s\n%s\n' "$PEERREF" /tmp/cc-socks/88429.sock | cmp -s - "$PEERCACHE/4245" \
-  || { echo "  ★ FAIL PEER-11 the direct writer call did not publish [$PEERREF] and the socket it hashed: [$(tr '\n' '|' < "$PEERCACHE/4245" 2>/dev/null)]"; pbad=1; }
-# The spec's "entry contents written by the derivation job": a socket that decodes to a value holding a line feed cannot be held
-# by one line, so the reference is written alone; a value of the wrong type leaves the single-line "-" marker.
-printf '%s\n' '{"messagingSocketPath":"/tmp/a\nb.sock"}' > "$PEERSESS/4246.json"
-cp "$WORK/peerreg/number.json" "$PEERSESS/4247.json"
-env HOME="$FAKE_HOME" bash -c '. "$1/lib/collect.sh"; peer_ref_update 4246 1700000000; peer_ref_update 4247 1700000000' _ "$SL" >/dev/null 2>&1
-printf '58463c\n' | cmp -s - "$PEERCACHE/4246" \
-  || { echo "  ★ FAIL PEER-11 a socket holding a line feed did not leave the single line [58463c]: [$(tr '\n' '|' < "$PEERCACHE/4246" 2>/dev/null)]"; pbad=1; }
-printf -- '-\n' | cmp -s - "$PEERCACHE/4247" \
-  || { echo "  ★ FAIL PEER-11 a number socket did not leave the single line [-]: [$(tr '\n' '|' < "$PEERCACHE/4247" 2>/dev/null)]"; pbad=1; }
-rm -rf "$PEERSESS" "$PEERCACHE"
-
-# the counting shim must itself be able to see a job, or the two zeros above would be meaningless
-rm -f "$WORK/jqcount"
-( PATH="$WORK/countbin:$PATH"; peerrun "$WORK/peerreg/badjson.json" "200" "$JPEER" 1 )
-[ "$(jqcount)" -ge 1 ] || { echo "  ★ FAIL PEER-11 the jq counting shim never fired — the two zero-job asserts above prove nothing"; pbad=1; }
-
-rm -rf "$PEERSESS" "$PEERCACHE" "$WORK/peerfake"   # leave no record behind: a later frame's $PPID could collide with a pid used here
-[ "$pbad" -eq 0 ] && echo "  PEER fixed vector, cold first frame, empty name, six silent failure modes, hostile records, all-or-nothing truncation, private cache + re-derivation, pid guard, negative caching, symlink and wrong-shape refusal OK" || fail=1
-
-# OWN (change omit-session-segment-when-name-has-own-ref) A hook may set the session name to "<messaging name> [<ref>] <title>",
-# which Claude Code also draws on the prompt box border. When the name already carries THIS session's own bracketed reference,
-# build_right omits the whole "[<ref>] <name>" segment; every other frame stays the base build's, byte for byte. Every frame goes
-# through peerwrap.sh (the PEER harness) so the claude pid, the registry record and the warm cache are under test control, in a
-# HOME of its own, and the comparisons are against the pinned build before this change ($WORK/ownbase, OWNBASE_REV).
-echo "── OWN. OWN-REFERENCE OMISSION: a name carrying [<own ref>] drops the session segment; every other frame is the base build's, byte for byte"
-ownbad=0
-# OWN-0 the pinned base build must be there, or every comparison below would compare the new build with nothing.
-[ "$OWNBASE_OK" = yes ] \
-  || { echo "  ★ FAIL OWN-0 the own-reference base build is missing (git archive $OWNBASE_REV failed and SL_OWNBASE_DIR is unset)"; ownbad=1; }
-OWNREF=$PEERREF                        # the fixed vector: good.json's messagingSocketPath derives 7921c3 (PEER asserts it)
-OWNHOOK="claude-76 [$OWNREF] Subagents lifecycle and SendMessage gap"
-OWNOTHER="claude-76 [e9bdba] Subagents lifecycle and SendMessage gap"
-OWNH="$WORK/ownhome"; mkdir -p "$OWNH/.claude"
-# Hermetic repository named "repo" whose tracked change renders "main* +12/-3", and a directory "notes" outside any repository.
-OWNREPO="$WORK/own/repo"; OWNNOTES="$WORK/own/notes"; mkdir -p "$OWNREPO" "$OWNNOTES"
-owngit() { git -C "$OWNREPO" -c user.name=sl-test -c user.email=sl-test@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
-owngit init -q >/dev/null 2>&1; owngit symbolic-ref HEAD refs/heads/main
-seq 1 20 > "$OWNREPO/list.txt"; owngit add list.txt; owngit commit -q --no-verify -m base >/dev/null 2>&1
-{ seq 4 20; seq 101 112; } > "$OWNREPO/list.txt"      # three lines removed, twelve added
-ownjson() {  # $1=cwd $2=session_name $3=worktree name ("" = none) → frame JSON with no rate limits, transcript or last-msg (time-invariant)
-  jq -cn --arg cwd "$1" --arg sn "$2" --arg wt "$3" '
-    { workspace:{current_dir:$cwd, project_dir:$cwd}, model:{display_name:"Opus 4.8 (1M context)"},
-      context_window:{used_percentage:6}, session_id:"own-selftest", session_name:$sn }
-    + (if $wt == "" then {} else {worktree:{name:$wt}} end)'
-}
-ownwrap() {  # $1=build root $2=registry payload|"-" $3=COLUMNS list $4=json $5=output prefix [$6=HOME, default $OWNH] → frames
-             # $5.c<COLUMNS> (+ $5.f1, the cold first frame, when a record is planted); no check, safe to run in the background
-  local warm=1; [ "$2" = "-" ] && warm=0
-  bash "$WORK/peerwrap.sh" "$1" "${6:-$OWNH}" "$2" "$3" "$4" "$warm" "$5"
-}
-ownwarm() {  # $1=output prefix $2=HOME → the reference was cached BEFORE the frames under test and is still 7921c3. peerwrap's
-             # settle gives up silently after 2 s, so without this a slow derivation job would read as a render difference.
-  [ -s "$1.ino1" ] && [ "$(head -n 1 "$2/.claude/sl-peer-ref/$(cat "$1.pid" 2>/dev/null)" 2>/dev/null)" = "$OWNREF" ] \
-    || { echo "  ★ FAIL OWN harness: [$OWNREF] was not cached before the frames of ${1##*/} (derivation job too slow), so they test nothing"; ownbad=1; }
-}
-ownrun() {  # ownwrap's arguments; with a record planted, also checks the warm cache
-  ownwrap "$@"
-  [ "$2" = "-" ] || ownwarm "$5" "${6:-$OWNH}"
-}
-ownframe() {  # $1=frame file $2=COLUMNS $3=label → one line within the drawable width, empty stderr, exit status 0
-  [ "$(grep -c '' "$1")" = 1 ] || { echo "  ★ FAIL $3: $(grep -c '' "$1") lines, want 1"; ownbad=1; }
-  [ "$(vw < "$1")" -le $(( $2 - EDGE_PAD )) ] || { echo "  ★ FAIL $3: width $(vw < "$1") exceeds the drawable $(( $2 - EDGE_PAD ))"; ownbad=1; }
-  [ ! -s "$1.err" ] || { echo "  ★ FAIL $3: stderr [$(cat "$1.err")]"; ownbad=1; }
-  [ "$(cat "$1.rc" 2>/dev/null)" = 0 ] || { echo "  ★ FAIL $3: exit status $(cat "$1.rc" 2>/dev/null)"; ownbad=1; }
-}
-git -C "$OWNNOTES" rev-parse --git-dir >/dev/null 2>&1 && { echo "  ★ FAIL OWN-0 [$OWNNOTES] sits inside a git repository"; ownbad=1; }
-
-# OWN-1 the omission. The name carries the frame's own [7921c3] (hook name with a title, before any title, the reference alone):
-# the right half is exactly the git segment, no [7921c3] anywhere and no separator left behind. A worktree segment stays, and with
-# no repository and no worktree the line is the left half alone.
-for own1 in "$OWNHOOK" "claude-76 [$OWNREF]" "[$OWNREF]"; do
-  ownrun "$SL" "$WORK/peerreg/good.json" "200" "$(ownjson "$OWNREPO" "$own1" "")" "$WORK/own1"
-  ownframe "$WORK/own1.c200" 200 "OWN-1 [$own1]"
-  o=$(nocol < "$WORK/own1.c200")
-  case "$o" in *"  main* +12/-3") ;; *) echo "  ★ FAIL OWN-1 [$own1] right half is not exactly [main* +12/-3]: [$o]"; ownbad=1 ;; esac
-  case "$o" in *"[$OWNREF]"*) echo "  ★ FAIL OWN-1 [$own1] [$OWNREF] is still on the line: [$o]"; ownbad=1 ;; esac
-  case "$o" in *" │ "|*" │") echo "  ★ FAIL OWN-1 [$own1] trailing separator: [$o]"; ownbad=1 ;; esac
-done
-ownrun "$SL" "$WORK/peerreg/good.json" "200" "$(ownjson "$OWNREPO" "$OWNHOOK" feature)" "$WORK/own1"
-ownframe "$WORK/own1.c200" 200 "OWN-1 [hook name, worktree feature]"
-o=$(nocol < "$WORK/own1.c200")
-case "$o" in *"  main* +12/-3 │ [wt:feature]") ;; *) echo "  ★ FAIL OWN-1 [hook name, worktree feature] right half is not [main* +12/-3 │ [wt:feature]]: [$o]"; ownbad=1 ;; esac
-case "$o" in *"[$OWNREF]"*) echo "  ★ FAIL OWN-1 [hook name, worktree feature] [$OWNREF] is still on the line: [$o]"; ownbad=1 ;; esac
-ownrun "$SL" "$WORK/peerreg/good.json" "200" "$(ownjson "$OWNNOTES" "$OWNHOOK" "")" "$WORK/own1"
-ownframe "$WORK/own1.c200" 200 "OWN-1 [hook name, no repository]"
-o=$(nocol < "$WORK/own1.c200")
-case "$o" in "notes │ "*" 6%") ;; *) echo "  ★ FAIL OWN-1 [hook name, no repository] the line is not the left half alone: [$o]"; ownbad=1 ;; esac
-case "$o" in *"claude-76"*|*"[$OWNREF]"*) echo "  ★ FAIL OWN-1 [hook name, no repository] part of the session segment is on the line: [$o]"; ownbad=1 ;; esac
-
-# OWN-2 no reference means no omission: a session's first frame has no cache entry yet, so the hook name renders alone exactly as
-# the base build renders it; the next frame, after the derivation job has cached 7921c3, has no session segment.
-ownrun "$SL" "$WORK/peerreg/good.json" "200" "$(ownjson "$OWNREPO" "$OWNHOOK" "")" "$WORK/own2"
-o=$(nocol < "$WORK/own2.f1")
-case "$o" in *"  main* +12/-3 │ $OWNHOOK") ;; *) echo "  ★ FAIL OWN-2 the first frame (no reference yet) does not end with the hook name alone: [$o]"; ownbad=1 ;; esac
-o=$(nocol < "$WORK/own2.c200")
-case "$o" in *"  main* +12/-3") ;; *) echo "  ★ FAIL OWN-2 the second frame (reference cached) still has a session segment: [$o]"; ownbad=1 ;; esac
-case "$o" in *"[$OWNREF]"*) echo "  ★ FAIL OWN-2 the second frame still shows [$OWNREF]: [$o]"; ownbad=1 ;; esac
-
-# OWN-3 byte-identity for every name the rule must leave alone: another session's reference, a case difference, no brackets, a
-# partial reference, empty brackets, a plain name and no name with 7921c3 cached; the hook name, empty brackets and no name with
-# no registry record. Each frame of the new build equals the base build's frame for the same input and cache state at every width
-# below. The 200-column frame must also read as the spec's example row, so a pair of cold frames cannot pass for the wrong reason.
-OWNCOLS="200 120 90 60 44 30"
-ownsame() {  # $1=registry payload|"-" $2=session_name $3=expected end of the 200-column line
-  local c o
-  ownrun "$SL" "$1" "$OWNCOLS" "$(ownjson "$OWNREPO" "$2" "")" "$WORK/own3n"
-  ownrun "$WORK/ownbase" "$1" "$OWNCOLS" "$(ownjson "$OWNREPO" "$2" "")" "$WORK/own3b"
-  for c in $OWNCOLS; do
-    cmp -s "$WORK/own3n.c$c" "$WORK/own3b.c$c" \
-      || { echo "  ★ FAIL OWN-3 [$2] registry ${1##*/} C=$c differs from the base build: new [$(nocol < "$WORK/own3n.c$c")] base [$(nocol < "$WORK/own3b.c$c")]"; ownbad=1; }
-    [ ! -s "$WORK/own3n.c$c.err" ] || { echo "  ★ FAIL OWN-3 [$2] C=$c stderr [$(cat "$WORK/own3n.c$c.err")]"; ownbad=1; }
-  done
-  o=$(nocol < "$WORK/own3n.c200")
-  case "$o" in *"  $3") ;; *) echo "  ★ FAIL OWN-3 [$2] registry ${1##*/} the 200-column line does not end with [$3]: [$o]"; ownbad=1 ;; esac
-}
-if [ "$OWNBASE_OK" = yes ]; then
-  for own3 in "$OWNOTHER" "claude-76 [7921C3] Subagents" "claude-76 7921c3 Subagents" "claude-76 [7921c] draft" "notes [] draft" "my-session"; do
-    ownsame "$WORK/peerreg/good.json" "$own3" "main* +12/-3 │ [$OWNREF] $own3"
-  done
-  ownsame "$WORK/peerreg/good.json" "" "main* +12/-3 │ [$OWNREF]"
-  ownsame - "$OWNHOOK" "main* +12/-3 │ $OWNHOOK"
-  ownsame - "notes [] draft" "main* +12/-3 │ notes [] draft"
-  ownsame - "" "main* +12/-3"
-fi
-
-# OWN-4 layout of an omitted frame: the new build's hook-name frame with 7921c3 cached equals, byte for byte, the base build's frame
-# for the same input with an empty session name and no registry record, at every width from 200 down to 2 and with no usable
-# terminal width (COLUMNS=0), with and without worktree "feature"; then the same through RIGHT_ALIGN=false variant copies of both
-# entry scripts, and outside any repository at the spec's widths. So the unchanged 14-step order is all an omitted frame goes through.
-OWNSWEEP="$(seq 200 -1 2 | tr '\n' ' ')0"
-ownlayout() {  # $1=label $2=new build root $3=base build root $4=cwd $5=worktree name $6=COLUMNS list
-  local c bad="" n=0 first pn pb k=0
-  # The two sweeps are independent (own HOME, own wrapper pid), so they run side by side: a 200-width sweep is ~200 frames each.
-  # The base sweep starts only once the new build's cache is warm (peerwrap writes .ino1 right after its settle), so the
-  # derivation job never competes with a sweep; ownwarm then checks it really was warm.
-  mkdir -p "$OWNH.n/.claude" "$OWNH.b/.claude"; rm -f "$WORK/own4n".* "$WORK/own4b".*
-  ownwrap "$2" "$WORK/peerreg/good.json" "$6" "$(ownjson "$4" "$OWNHOOK" "$5")" "$WORK/own4n" "$OWNH.n" & pn=$!
-  while [ ! -e "$WORK/own4n.ino1" ] && [ "$k" -lt 50 ] && kill -0 "$pn" 2>/dev/null; do sleep 0.1; k=$((k + 1)); done
-  ownwrap "$3" - "$6" "$(ownjson "$4" "" "$5")" "$WORK/own4b" "$OWNH.b" & pb=$!
+# NOSESS-3 layout: every frame of this build, with a name and a registry record, equals byte for byte the base build's frame for the
+# same input with an empty session name and no registry record, at every width from 200 down to 2 and with no usable terminal
+# width (COLUMNS=0), with and without worktree "feature", for a not-yet-named and a hook-named session; then through
+# RIGHT_ALIGN=false variant copies of both entry scripts. The base build renders no session segment for that input, so this is
+# the whole layout contract: the unchanged 14-step order over a right half of git and worktree only.
+NSSWEEP="$(seq 200 -1 2 | tr '\n' ' ')0"
+nslayout() {  # $1=label $2=new build root $3=base build root $4=cwd $5=worktree name $6=COLUMNS list $7=session name
+  local c bad="" n=0 first pn pb
+  mkdir -p "$NSH.n/.claude" "$NSH.b/.claude"; rm -f "$WORK/ns3n".* "$WORK/ns3b".*
+  nswrap "$2" "$NSH.n" "$WORK/nsreg/good.json" "$6" "$(nsjson "$4" "$7" "$5")" "$WORK/ns3n" & pn=$!
+  nswrap "$3" "$NSH.b" - "$6" "$(nsjson "$4" "" "$5")" "$WORK/ns3b" & pb=$!
   wait "$pn" "$pb"
-  ownwarm "$WORK/own4n" "$OWNH.n"
-  for c in $6; do cmp -s "$WORK/own4n.c$c" "$WORK/own4b.c$c" || { bad="$bad $c"; n=$((n + 1)); }; done
+  for c in $6; do cmp -s "$WORK/ns3n.c$c" "$WORK/ns3b.c$c" || { bad="$bad $c"; n=$((n + 1)); }; done
   first=${bad# }; first=${first%% *}
-  [ "$n" -eq 0 ] || { echo "  ★ FAIL OWN-4 [$1] $n width(s) differ from the base build's empty-name, no-reference frame, e.g. C=$first: new [$(nocol < "$WORK/own4n.c$first")] base [$(nocol < "$WORK/own4b.c$first")]"; ownbad=1; }
+  [ "$n" -eq 0 ] || { echo "  ★ FAIL NOSESS-3 [$1] $n width(s) differ from the base build's empty-name, no-registry frame, e.g. C=$first: new [$(nocol < "$WORK/ns3n.c$first")] base [$(nocol < "$WORK/ns3b.c$first")]"; nsbad=1; }
 }
-# ownends: $1=label $2=plain line $3=expected left half $4=expected right half ("" = none) → the line is exactly the left half,
-# or the left half, a plain whitespace gap of at least JGAP (no junction) and the right half.
-ownends() {
-  local mid
-  if [ -z "$4" ]; then [ "$2" = "$3" ] && return 0
-  else
-    case "$2" in "$3"*"$4") mid=${2#"$3"}; mid=${mid%"$4"}; [ -z "${mid// /}" ] && [ "${#mid}" -ge "$JGAP" ] && return 0 ;; esac
-  fi
-  echo "  ★ FAIL OWN-4 $1: [$2], want [$3]${4:+ + gap + [$4]}"; ownbad=1
-}
-if [ "$OWNBASE_OK" = yes ]; then
-  ownlayout "worktree feature" "$SL" "$WORK/ownbase" "$OWNREPO" feature "$OWNSWEEP"
-  ownlayout "no worktree" "$SL" "$WORK/ownbase" "$OWNREPO" "" "$OWNSWEEP"
-  # The spec's example widths, by name, on the no-worktree sweep just rendered. 120, 90 and 60 keep the full ctx bar (drawn
-  # with a background colour, so it is asserted on the coloured frame) and the whole git segment.
-  for c in 120 90 60; do
-    o=$(nocol < "$WORK/own4n.c$c")
-    case "$o" in "repo │ Opus 4.8(1M) │ "*" 6%"*) ;; *) echo "  ★ FAIL OWN-4 C=$c path, model and ctx are not whole: [$o]"; ownbad=1 ;; esac
-    grep -q $'\033\\[48;2;' "$WORK/own4n.c$c" || { echo "  ★ FAIL OWN-4 C=$c the ctx bar was compacted: [$o]"; ownbad=1; }
-    ownends "C=$c" "$o" "${o%%" 6%"*} 6%" "main* +12/-3"
+if [ "$NOSESSBASE_OK" = yes ]; then
+  nslayout "not yet named, worktree feature" "$SL" "$WORK/nosessbase" "$NSREPO" feature "$NSSWEEP" "$NSPRE"
+  nslayout "hook-named, no worktree" "$SL" "$WORK/nosessbase" "$NSREPO" "" "$NSSWEEP" "$NSHOOK"
+  nslayout "not yet named, no repository" "$SL" "$WORK/nosessbase" "$NSNOTES" "" "200 120 90 60 44 30 20 12 0" "$NSPRE"
+  for ns3 in new base; do
+    rm -rf "$WORK/nsna/$ns3"; mkdir -p "$WORK/nsna/$ns3/lib"
+    case "$ns3" in new) ns3src=$SL ;; *) ns3src=$WORK/nosessbase ;; esac
+    cp "$ns3src"/lib/*.sh "$WORK/nsna/$ns3/lib/"
+    sed 's/^RIGHT_ALIGN=true/RIGHT_ALIGN=false/' "$ns3src/statusline-command.sh" > "$WORK/nsna/$ns3/statusline-command.sh"
+    grep -q '^RIGHT_ALIGN=false' "$WORK/nsna/$ns3/statusline-command.sh" || { echo "  ★ FAIL NOSESS-3 the $ns3 RIGHT_ALIGN=false variant was not made"; nsbad=1; }
   done
-  ownends "C=44" "$(nocol < "$WORK/own4n.c44")" "repo │ Opus 4.8(1M) │ 6%" "main*"
-  ownends "C=30" "$(nocol < "$WORK/own4n.c30")" "repo │ Opus 4.8(1M) │ 6%" ""
-  ownends "C=20" "$(nocol < "$WORK/own4n.c20")" "repo │ 6%" ""
-  o=$(nocol < "$WORK/own4n.c0")
-  case "$o" in "repo │ "*" │ main* +12/-3") ;; *) echo "  ★ FAIL OWN-4 C=0 the fallback join is not the left half, │ and the git segment: [$o]"; ownbad=1 ;; esac
-  # RIGHT_ALIGN=false: both builds as variant copies; the line is the left half, " │ ", the git and worktree segments, nothing more.
-  for own4 in new base; do
-    rm -rf "$WORK/ownna/$own4"; mkdir -p "$WORK/ownna/$own4/lib"
-    case "$own4" in new) own4src=$SL ;; *) own4src=$WORK/ownbase ;; esac
-    cp "$own4src"/lib/*.sh "$WORK/ownna/$own4/lib/"
-    sed 's/^RIGHT_ALIGN=true/RIGHT_ALIGN=false/' "$own4src/statusline-command.sh" > "$WORK/ownna/$own4/statusline-command.sh"
-    grep -q '^RIGHT_ALIGN=false' "$WORK/ownna/$own4/statusline-command.sh" || { echo "  ★ FAIL OWN-4 the $own4 RIGHT_ALIGN=false variant was not made"; ownbad=1; }
-  done
-  ownlayout "RIGHT_ALIGN=false, worktree feature" "$WORK/ownna/new" "$WORK/ownna/base" "$OWNREPO" feature "200 44"
-  case "$(nocol < "$WORK/own4n.c200")" in "repo │ "*" │ main* +12/-3 │ [wt:feature]") ;;
-    *) echo "  ★ FAIL OWN-4 RIGHT_ALIGN=false with worktree: [$(nocol < "$WORK/own4n.c200")]"; ownbad=1 ;; esac
-  ownlayout "RIGHT_ALIGN=false, no worktree" "$WORK/ownna/new" "$WORK/ownna/base" "$OWNREPO" "" "200 44"
-  case "$(nocol < "$WORK/own4n.c200")" in "repo │ "*" │ main* +12/-3") ;;
-    *) echo "  ★ FAIL OWN-4 RIGHT_ALIGN=false without worktree: [$(nocol < "$WORK/own4n.c200")]"; ownbad=1 ;; esac
-  # Nothing left in the right half: outside any repository, with no worktree, at the spec's widths.
-  ownlayout "no repository" "$SL" "$WORK/ownbase" "$OWNNOTES" "" "200 20 12"
+  nslayout "RIGHT_ALIGN=false, worktree feature" "$WORK/nsna/new" "$WORK/nsna/base" "$NSREPO" feature "200 90 44 0" "$NSHOOK"
+  o=$(nocol < "$WORK/ns3n.c200")
+  case "$o" in "repo │ "*" │ main* +12/-3 │ [wt:feature]") ;; *) echo "  ★ FAIL NOSESS-3 RIGHT_ALIGN=false: not the left half, │, git and worktree: [$o]"; nsbad=1 ;; esac
 fi
 
-# OWN-5 cost. (a) The SUB6 shims log every external command one frame starts, detached jobs included; the hook-name frame and the
-# other-reference frame at 200 columns start the same commands, in count, as the base build's. ownshim.sh is the peerwrap.sh pid
-# technique cut down to one traced frame: plant the record, warm the cache with an untraced frame, then trace one frame. It is a
-# wrapper of its own because the trace needs what a peerwrap sweep has no use for: an untraced warm frame and every detached job
-# of the traced frame waited out before the log is read. Each trace renders a private copy of the build, so "its jobs are done"
-# is a pgrep on a path nothing else on the machine runs; a wait that runs out leaves a marker and fails the case.
-cat > "$WORK/ownshim.sh" <<'OS'
-#!/bin/bash
-# $1=build root (a private copy) $2=HOME $3=registry payload $4=statusline JSON $5=shim dir $6=log file
-# [$7=second payload, swapped in with a newer mtime after the warm frame so the traced frame is the stale one ("" = none)
-#  $8=jq counting shim dir: once the traced frame's job has settled, render one more frame with it on PATH to $6.next]
-# → $6 (the trace), $6.out (the traced frame), and $6.cold / $6.busy when the cache never warmed / the jobs never finished
-sl=$1; home=$2; payload=$3; json=$4; shim=$5; log=$6; swap=${7:-}; countdir=${8:-}
-reg="$home/.claude/sessions/$$.json"; cache="$home/.claude/sl-peer-ref/$$"
-rm -rf "$home/.claude/sessions" "$home/.claude/sl-peer-ref"; mkdir -p "$home/.claude/sessions"; cp "$payload" "$reg"
-rm -f "$log.cold" "$log.busy" "$log.next"
-jobs_done() {
-    local n=0
-    while pgrep -f "$sl/statusline-command.sh" >/dev/null 2>&1; do
-        [ "$n" -lt 100 ] || { : > "$log.busy"; return; }
-        sleep 0.1; n=$((n + 1))
-    done
-}
-printf '%s' "$json" | env COLUMNS=200 HOME="$home" bash "$sl/statusline-command.sh" >/dev/null 2>&1
-n=0; while :; do
-    [ -s "$cache" ] && [ ! "$reg" -nt "$cache" ] && break
-    [ "$n" -lt 100 ] || { : > "$log.cold"; break; }
-    sleep 0.1; n=$((n + 1))
-done
-jobs_done
-[ -z "$swap" ] || { sleep 1.1; cp "$swap" "$reg"; }   # -nt compares whole seconds on this platform
-: > "$log"
-printf '%s' "$json" | env PATH="$shim:$PATH" SUB6LOG="$log" COLUMNS=200 HOME="$home" bash "$sl/statusline-command.sh" > "$log.out" 2>&1
-jobs_done
-if [ -n "$countdir" ]; then
-    n=0; while [ "$n" -lt 100 ] && { [ ! -s "$cache" ] || [ "$reg" -nt "$cache" ]; }; do sleep 0.1; n=$((n + 1)); done
-    printf '%s' "$json" | env PATH="$countdir:$PATH" COLUMNS=200 HOME="$home" bash "$sl/statusline-command.sh" > "$log.next" 2>&1
-    jobs_done
-fi
-OS
-if [ "$OWNBASE_OK" = yes ]; then
-  own5k=0
-  for own5 in "$OWNHOOK" "$OWNOTHER"; do
-    for own5b in new base; do
-      case "$own5b" in new) own5src=$SL ;; *) own5src=$WORK/ownbase ;; esac
-      own5k=$((own5k + 1)); rm -rf "$WORK/own5run.$own5k"; mkdir -p "$WORK/own5run.$own5k"
-      cp -R "$own5src/statusline-command.sh" "$own5src/lib" "$WORK/own5run.$own5k/"
-      bash "$WORK/ownshim.sh" "$WORK/own5run.$own5k" "$OWNH" "$WORK/peerreg/good.json" "$(ownjson "$OWNREPO" "$own5" "")" "$SUB6SHIM" "$WORK/own5.$own5b"
-      [ -s "$WORK/own5.$own5b" ] || { echo "  ★ FAIL OWN-5 [$own5] the shims logged nothing for the $own5b build, so the trace is not running"; ownbad=1; }
-      [ ! -e "$WORK/own5.$own5b.cold" ] || { echo "  ★ FAIL OWN-5 [$own5] harness: the $own5b build's reference was not cached within 10 s"; ownbad=1; }
-      [ ! -e "$WORK/own5.$own5b.busy" ] || { echo "  ★ FAIL OWN-5 [$own5] harness: the $own5b build's detached jobs ran past 10 s, so its trace is incomplete"; ownbad=1; }
-      # warm-cache control: a cold traced frame would show the bare name ("│ claude-76 …") and start a derivation job of its own
-      case "$(nocol < "$WORK/own5.$own5b.out")" in *"│ claude-76"*) echo "  ★ FAIL OWN-5 [$own5] the $own5b traced frame had no cached reference: [$(nocol < "$WORK/own5.$own5b.out")]"; ownbad=1 ;; esac
-    done
-    own5r=$(sub6diff "$WORK/own5.base" "$WORK/own5.new")
-    [ "$own5r" = same ] || { echo "  ★ FAIL OWN-5 [$own5] the frame starts other external commands than the base build's: $own5r"; ownbad=1; }
-  done
-  case "$(nocol < "$WORK/own5.base.out")" in *"[$OWNREF] $OWNOTHER") ;; *) echo "  ★ FAIL OWN-5 the base traced frame is not [$OWNREF] $OWNOTHER: [$(nocol < "$WORK/own5.base.out")]"; ownbad=1 ;; esac
-  # (b) In process: the median of five samples of 1000 build_right calls, a 256-codepoint name that does not contain [7921c3]
-  #     (the longest scan the test can make) and the reference 7921c3; at most 0.05 ms per call above the base build. The two
-  #     builds are sourced in turn inside ONE subshell, so each pair of samples shares the process and the moment. A wall-clock
-  #     bound can still be pushed over by a burst of machine load, so an excess is confirmed by a second, independent
-  #     measurement before it fails; a real regression (a 200-iteration loop measures about +0.7 ms) fails both.
-  printf -v ownlong '%*s' 237 ''; ownlong="claude-76 [e9bdba] ${ownlong// /x}"
-  [ "${#ownlong}" = 256 ] || { echo "  ★ FAIL OWN-5 the long name is ${#ownlong} codepoints, want 256"; ownbad=1; }
-  ownip() {  # → ten lines, "new" and "base" alternating: seconds for 1000 build_right calls (= milliseconds per call)
-    ( export HOME="$OWNH"; _theme=""; STYLE="$SASTYLE"; TIMEFORMAT=%3R; k=0
-      while [ "$k" -lt 5 ]; do
-        for b in "$SL" "$WORK/ownbase"; do
-          . "$b/lib/collect.sh"; . "$b/lib/render.sh"; load_palette
-          peer_ref=$OWNREF; session_name=$ownlong; git_branch=main; git_dirty='*'; git_ins=12; git_del=3; worktree_name=""
-          i=0; { time while [ "$i" -lt 1000 ]; do build_right; i=$((i + 1)); done; } 2>&1
-        done
-        k=$((k + 1))
-      done )
-  }
-  ownmed() {  # stdin=ownip's ten lines → "ok|over <new median> <base median> <difference>", nothing when a sample is not a number
-    python3 -c '
-import sys, statistics
-v = sys.stdin.read().split()
-if len(v) != 10: sys.exit(1)
-try: n = statistics.median(float(x) for x in v[0::2]); o = statistics.median(float(x) for x in v[1::2])
-except ValueError: sys.exit(1)
-print("%s %.4f %.4f %+.4f" % ("ok" if n - o <= 0.05 else "over", n, o, n - o))'
-  }
-  own5v=""; own5m=""; own5o=""; own5d=""
-  for own5try in 1 2; do
-    own5s=$(ownip); read -r own5v own5m own5o own5d <<< "$(printf '%s\n' "$own5s" | ownmed)"
-    [ -n "$own5v" ] || { echo "  ★ FAIL OWN-5(b) the timing produced no usable samples: [$(printf '%s' "$own5s" | tr '\n' ' ')]"; ownbad=1; break; }
-    echo "  NOTE OWN-5(b) build_right, median of 5 x 1000 calls (measurement $own5try): new $own5m ms, base $own5o ms per call ($own5d ms, bound +0.05)"
-    [ "$own5v" = over ] || break
-    [ "$own5try" = 1 ] || { echo "  ★ FAIL OWN-5(b) build_right is $own5d ms per call slower than the base build's in two measurements (bound 0.05): [$(printf '%s' "$own5s" | tr '\n' ' ')]"; ownbad=1; }
-  done
-fi
-
-[ "$ownbad" -eq 0 ] && echo "  OWN omission (with and before a title, reference alone, worktree kept, no repository), cold first frame, byte-identity of ten names at six widths, omitted layout = base empty-name frame at 200..2, 0, RIGHT_ALIGN=false and no repository, same external commands, build_right time bound OK" || fail=1
-
-# KEEP (change keep-peer-ref-when-socket-unchanged) Claude Code rewrites a session's registry record on every busy/idle switch
-# without changing messagingSocketPath, and the reference is a function of that string alone. A record newer than the cache entry
-# therefore keeps the entry's reference when the record provably names the socket the entry records (line 2 of the entry), and
-# renders as the build before this change otherwise. Frames go through peerwrap.sh (the PEER harness) and keepplant.sh (planted
-# state, below), in a HOME of their own; comparisons are against the pinned build before this change ($WORK/keepbase).
-echo "── KEEP. PEER REFERENCE KEPT ACROSS A REGISTRY REWRITE: same socket keeps [7921c3]; anything unproven renders as the base build"
-keepbad=0
-# KEEP-0 the pinned base build must be there, or every comparison below would compare the new build with nothing.
-[ "$KEEPBASE_OK" = yes ] \
-  || { echo "  ★ FAIL KEEP-0 the keep base build is missing (git archive $KEEPBASE_REV failed and SL_KEEPBASE_DIR is unset)"; keepbad=1; }
-KEEPH="$WORK/keephome"; mkdir -p "$KEEPH/.claude"
-KEEPREF=$PEERREF                         # good.json's socket /tmp/cc-socks/88429.sock derives 7921c3 (PEER asserts the vector)
-KEEPHOOK="claude-76 [$KEEPREF] Subagents"
-JKEEPHOOK=$(jq -cn --arg cwd "$GREPO" --arg sn "$KEEPHOOK" '
-  { workspace:{current_dir:$cwd, project_dir:$cwd}, model:{display_name:"Opus 4.8 (1M context)"},
-    context_window:{used_percentage:6}, session_id:"peer-selftest", session_name:$sn }')
-
-# Fixtures. Records are written without a trailing newline so the padded ones have exactly the size they are named after.
-mkdir -p "$WORK/keepreg" "$WORK/keepent"
-sed 's/"status":"idle"/"status":"busy"/' "$WORK/peerreg/good.json" > "$WORK/peerreg/good-busy.json"   # the busy/idle rewrite
-[ "$(sed 's/"status":"busy"/"status":"idle"/' "$WORK/peerreg/good-busy.json")" = "$(cat "$WORK/peerreg/good.json")" ] \
-  && ! cmp -s "$WORK/peerreg/good.json" "$WORK/peerreg/good-busy.json" \
-  || { echo "  ★ FAIL KEEP harness: good-busy.json does not differ from good.json in status alone"; keepbad=1; }
-keeprec() { printf '%s' "$2" > "$WORK/keepreg/$1.json"; }   # $1=name $2=JSON source, bytes exactly as given
-KEEPHEAD='{"messagingSocketPath":"/tmp/cc-socks/88429.sock","status":"busy","pad":"'
-keeppad() {  # $1=name $2=length of the pad string → the busy record carrying a "pad" string field of that many bytes
-  printf '%s%s"}' "$KEEPHEAD" "$(head -c "$2" < /dev/zero | tr '\0' x)" > "$WORK/keepreg/$1.json"
-}
-keeprec busy '{"messagingSocketPath":"/tmp/cc-socks/88429.sock","status":"busy"}'
-keeppad big 20000
-keeppad b8192 $(( 8192 - ${#KEEPHEAD} - 2 ))
-keeppad b8191 $(( 8191 - ${#KEEPHEAD} - 2 ))
-keeppad r8100 $(( 8100 - ${#KEEPHEAD} - 2 ))
-printf '%s\0%s' '{"messagingSocketPath":"/tmp/cc-socks/88429.sock",' '"x":1}' > "$WORK/keepreg/nul.json"
-keeprec bsval '{"messagingSocketPath":"/tmp/cc-socks/88429.sock","name":"a \"q\" b"}'
-keeprec escsock '{"messagingSocketPath":"\/tmp\/cc-socks\/88429.sock"}'
-# The key spelled with an escape: printf's octal \134 writes the backslash, so this line itself carries no escape sequence.
-keeprec esckey "$(printf '%s\134%s' '{"messagingSocketPath":"/tmp/cc-socks/88429.sock","messagingSocket' 'u0050ath":"/tmp/cc-socks/99999.sock"}')"
-[ "$(tr -cd '\134' < "$WORK/keepreg/esckey.json" | wc -c | tr -d ' ')" = 1 ] && grep -q 'messagingSocket.u0050ath' "$WORK/keepreg/esckey.json" \
-  && [ "$("$JQREAL" -r .messagingSocketPath "$WORK/keepreg/esckey.json" 2>/dev/null)" = /tmp/cc-socks/99999.sock ] \
-  || { echo "  ★ FAIL KEEP harness: esckey.json does not spell the key with a \\u escape that jq decodes: [$(cat "$WORK/keepreg/esckey.json")]"; keepbad=1; }
-keeprec dupkey '{"messagingSocketPath":"/tmp/cc-socks/88429.sock","messagingSocketPath":"/tmp/cc-socks/99999.sock"}'
-keeprec overlap '{"messagingSocketPath"messagingSocketPath":"/tmp/cc-socks/88429.sock"}'
-keeprec nokey '{"pid":1}'
-keeprec cutval '{"pid":1,"messagingSocketPath":"/tmp/cc-so'
-keeprec other '{"messagingSocketPath":"/tmp/cc-socks/99999.sock"}'
-keeprec ccbusy '{"pid":4242,"messagingSocketPath":"/tmp/cc-socks/88429.sock","name":"claude-76 [7921c3] Subagents","status":"busy"}'
-keeprec ws "$(printf '%s\n%s' '{"pid":1,"messagingSocketPath" :' ' "/tmp/cc-socks/88429.sock","status":"busy"}')"
-keeprec cutafter '{"pid":1,"messagingSocketPath":"/tmp/cc-socks/88429.sock","name":"x","sta'
-# A record shaped like the ones Claude Code 2.1.289 writes, its cwd padded so the file is 634 bytes like the largest live record.
-keepcc() { printf '{"pid":4242,"sessionId":"983560f8-bd5d-465e-b9a6-b6fe38105d54","cwd":"/Users/will/%s","startedAt":1791108929987,"version":"2.1.289","peerProtocol":1,"kind":"interactive","entrypoint":"cli","pidDomain":"darwin","messagingSocketPath":"/tmp/cc-socks/88429.sock","name":"claude-76 [7921c3] Subagents","nameSource":"hook","nameSince":1791108968483,"status":"busy","updatedAt":1791109007052,"statusUpdatedAt":1791109007052}' "$1"; }
-keepccpad=$(( 634 - $(keepcc "" | wc -c) ))
-keepcc "$(head -c "$keepccpad" < /dev/zero | tr '\0' x)" > "$WORK/keepreg/cc634.json"
-for kf in "big $(( ${#KEEPHEAD} + 20002 ))" "b8192 8192" "b8191 8191" "r8100 8100" "cc634 634"; do
-  set -- $kf
-  [ "$(wc -c < "$WORK/keepreg/$1.json" | tr -d ' ')" = "$2" ] || { echo "  ★ FAIL KEEP harness: $1.json is $(wc -c < "$WORK/keepreg/$1.json" | tr -d ' ') bytes, want $2"; keepbad=1; }
-done
-printf '%s\n' "$KEEPREF" > "$WORK/keepent/one"                                        # written by the build before this change
-printf -- '-\n' > "$WORK/keepent/dash"                                                 # the failure marker
-printf '%s\n%s\n' "$KEEPREF" /tmp/cc-socks/88429.sock > "$WORK/keepent/two"            # the new shape
-printf '%s\n%s\n' "$KEEPREF" "/tmp/cc-socks/88429.sock$(head -c 276 < /dev/zero | tr '\0' x)" > "$WORK/keepent/long300"
-[ "$(sed -n 2p "$WORK/keepent/long300" | tr -d '\n' | wc -c | tr -d ' ')" = 300 ] || { echo "  ★ FAIL KEEP harness: the long second line is not 300 bytes"; keepbad=1; }
-
-keepwrap() {  # $1=build root $2=payload|"-" $3=COLUMNS list $4=json $5=output prefix [$6=second payload|@touch $7=its COLUMNS]
-  local warm=1; [ "$2" = "-" ] && warm=0
-  bash "$WORK/peerwrap.sh" "$1" "$KEEPH" "$2" "$3" "$4" "$warm" "$5" "${6:-}" - "" "${7:-200}"
-}
-# Planted state: the test writes the entry and the record byte for byte, the entry dated ten seconds before the record, and one
-# frame renders from exactly that state. The claude pid is this script's $$, the peerwrap.sh technique. Every detached job the
-# frame starts is waited out before the script returns (pgrep on the build's path), so a jq count read afterwards is final.
-cat > "$WORK/keepplant.sh" <<'KP'
-#!/bin/bash
-# $1=build root $2=HOME $3=registry record file $4=entry bytes file ("-" = no entry) $5=statusline JSON $6=COLUMNS $7=output prefix
-# $8=1: once the frame's jobs have finished, render one more frame to $7.next
-# → $7 (stdout) $7.err $7.rc; $7.pre / $7.post / $7.settled: the entry's inode, mtime, size and checksum before the frame, right
-#   after it, and after its jobs finished; $7.busy when the jobs ran past 10 s
-sl=$1; home=$2; record=$3; entry=$4; json=$5; cols=$6; out=$7; next=${8:-0}
-reg="$home/.claude/sessions/$$.json"; cache="$home/.claude/sl-peer-ref/$$"
-rm -rf "$home/.claude/sessions" "$home/.claude/sl-peer-ref" "$out.busy" "$out.next"
-mkdir -p "$home/.claude/sessions"; mkdir -m 700 "$home/.claude/sl-peer-ref"
-cp "$record" "$reg"
-if [ "$entry" != "-" ]; then
-    cp "$entry" "$cache"; chmod 600 "$cache"; touch -t "$(date -v-10S '+%Y%m%d%H%M.%S')" "$cache"
-fi
-snap() { if [ -e "$cache" ]; then printf '%s %s\n' "$(stat -f '%i %m %z' "$cache")" "$(cksum < "$cache")"; else echo absent; fi; }
-jobs_done() {
-    local n=0
-    while pgrep -f "$sl/statusline-command.sh" >/dev/null 2>&1; do
-        [ "$n" -lt 100 ] || { : > "$out.busy"; return; }
-        sleep 0.1; n=$((n + 1))
-    done
-}
-snap > "$out.pre"
-printf '%s' "$json" | env COLUMNS="$cols" HOME="$home" bash "$sl/statusline-command.sh" > "$out" 2> "$out.err"
-printf '%s\n' "$?" > "$out.rc"
-snap > "$out.post"
-jobs_done
-snap > "$out.settled"
-if [ "$next" = 1 ]; then
-    printf '%s' "$json" | env COLUMNS="$cols" HOME="$home" bash "$sl/statusline-command.sh" > "$out.next" 2> "$out.next.err"
-    jobs_done
-fi
-KP
-keepplant() {  # $1=build root $2=record name $3=entry name|"-" $4=json $5=COLUMNS $6=output prefix [$7=1: one more frame
-               # $8=jq shim dir, default the counting shim] → keepplant.sh's files plus $6.jq, the derivation jobs counted
-  rm -f "$WORK/jqcount"
-  local ent=-; [ "$3" = "-" ] || ent="$WORK/keepent/$3"
-  ( PATH="${8:-$WORK/countbin}:$PATH"; bash "$WORK/keepplant.sh" "$1" "$KEEPH" "$WORK/keepreg/$2.json" "$ent" "$4" "$5" "$6" "${7:-0}" )
-  jqcount > "$6.jq"
-  [ ! -e "$6.busy" ] || { echo "  ★ FAIL KEEP harness: the jobs of ${6##*/} ran past 10 s"; keepbad=1; }
-}
-
-# KEEP-H harness self-check: the planted entry is the one the statusline reads and rewrites. Its own derivation job replaces the
-# entry by rename once it settles, so the inode changes; if the planted path were not the statusline's, nothing would touch it.
-keeprec good "$(cat "$WORK/peerreg/good.json")"
-keepplant "$SL" good two "$JPEER" 200 "$WORK/keeph"
-read -r kpre _ < "$WORK/keeph.pre"; read -r kset _ < "$WORK/keeph.settled"
-[ "$kpre" != absent ] && [ "$kset" != absent ] && [ "$kpre" != "$kset" ] \
-  || { echo "  ★ FAIL KEEP-H the planted entry was not rewritten by the statusline's job (inode before [$kpre], after [$kset])"; keepbad=1; }
-[ "$(cat "$WORK/keeph.jq")" = 1 ] || { echo "  ★ FAIL KEEP-H the planted stale frame started $(cat "$WORK/keeph.jq") derivation job(s), want 1"; keepbad=1; }
-
-# KEEP-1 the busy/idle rewrite (the 2026-10-04 flicker): warm frame, then good-busy.json swapped in with a newer mtime. The next
-# frame keeps [7921c3] my-session, byte for byte the warm frame. KEEP-2 the same with only the record's mtime moved forward.
-for kc in "KEEP-1 $WORK/peerreg/good-busy.json" "KEEP-2 @touch"; do
-  set -- $kc
-  keepwrap "$SL" "$WORK/peerreg/good.json" 200 "$JPEER" "$WORK/keep1" "$2" 200
-  case "$(nocol < "$WORK/keep1.c200")" in *"[$KEEPREF] my-session") ;; *) echo "  ★ FAIL $1 harness: the warm frame is not [$KEEPREF] my-session: [$(nocol < "$WORK/keep1.c200")]"; keepbad=1 ;; esac
-  cmp -s "$WORK/keep1.c200" "$WORK/keep1.r1" \
-    || { echo "  ★ FAIL $1 the frame right after the record changed differs from the warm frame: [$(nocol < "$WORK/keep1.r1")]"; keepbad=1; }
-  [ ! -s "$WORK/keep1.r1.err" ] && [ "$(cat "$WORK/keep1.r1.rc")" = 0 ] || { echo "  ★ FAIL $1 stderr or exit status of the frame after the change"; keepbad=1; }
-done
-
-# KEEP-3 the own-reference name across a rewrite: the hook name carries [7921c3], so the warm frame has no session segment, and
-# neither has the frame right after the good-busy.json rewrite or after the touch-only bump, byte for byte the warm frame.
-for kc in "200 $WORK/peerreg/good-busy.json" "200 @touch" "90 $WORK/peerreg/good-busy.json" "90 @touch"; do
-  set -- $kc
-  keepwrap "$SL" "$WORK/peerreg/good.json" "$1" "$JKEEPHOOK" "$WORK/keep3" "$2" "$1"
-  case "$(nocol < "$WORK/keep3.c$1")" in *claude-76*) echo "  ★ FAIL KEEP-3 harness: the warm frame at C=$1 has a session segment: [$(nocol < "$WORK/keep3.c$1")]"; keepbad=1 ;; esac
-  cmp -s "$WORK/keep3.c$1" "$WORK/keep3.r1" \
-    || { echo "  ★ FAIL KEEP-3 [${2##*/}] C=$1 the frame right after the record changed differs from the warm frame: [$(nocol < "$WORK/keep3.r1")]"; keepbad=1; }
-done
-
-# KEEP-4 spellings that prove the socket unchanged (entry 7921c3 / the socket): the Claude Code shaped busy record, JSON whitespace
-# and a line feed around the colon, a record cut after the value, a record of 8191 bytes, and the two records KEEP-9 times. Each
-# keeps [7921c3] my-session, and the frame still starts the one derivation job that makes the entry current again.
-for kr in ccbusy ws cutafter b8191 cc634 r8100; do
-  keepplant "$SL" "$kr" two "$JPEER" 200 "$WORK/keep4"
-  case "$(nocol < "$WORK/keep4")" in *"[$KEEPREF] my-session") ;; *) echo "  ★ FAIL KEEP-4 [$kr] the stale frame did not keep [$KEEPREF] my-session: [$(nocol < "$WORK/keep4")]"; keepbad=1 ;; esac
-  [ ! -s "$WORK/keep4.err" ] && [ "$(cat "$WORK/keep4.rc")" = 0 ] || { echo "  ★ FAIL KEEP-4 [$kr] stderr [$(cat "$WORK/keep4.err")] or exit status $(cat "$WORK/keep4.rc")"; keepbad=1; }
-  [ "$(cat "$WORK/keep4.jq")" = 1 ] || { echo "  ★ FAIL KEEP-4 [$kr] the frame started $(cat "$WORK/keep4.jq") derivation job(s), want 1"; keepbad=1; }
-done
-
-# KEEP-4b the cut: a socket longer than 256 bytes is cut by the derivation job before it is hashed and recorded, and condition 5 cuts
-# the record's value at the same byte, so a touch keeps the reference. One ASCII socket of 305 bytes, and one whose 256th byte falls
-# inside a three-byte CJK character (LC_ALL=C: both cuts count bytes). The entry is the job's own, never hand-written.
-for kl in ascii cjk; do
-  case "$kl" in
-    ascii) ksock="/tmp/cc-socks/$(head -c 286 < /dev/zero | tr '\0' a).sock" ;;
-    cjk)   ksock="/tmp/cc-socks/$(printf '台%.0s' $(seq 1 100)).sock" ;;
-  esac
-  jq -cn --arg p "$ksock" '{pid:1, messagingSocketPath:$p, status:"idle"}' > "$WORK/keepreg/long-$kl.json"
-  kref=$(printf '%s' "session:$(printf '%s' "$ksock" | head -c 256)" | shasum -a 256 | cut -c1-6)
-  keepwrap "$SL" "$WORK/keepreg/long-$kl.json" 200 "$JPEER" "$WORK/keep4b" @touch 200
-  case "$(nocol < "$WORK/keep4b.c200")" in *"[$kref] my-session") ;; *) echo "  ★ FAIL KEEP-4b [$kl] harness: the warm frame is not [$kref] my-session: [$(nocol < "$WORK/keep4b.c200")]"; keepbad=1 ;; esac
-  case "$(nocol < "$WORK/keep4b.r1")" in *"[$kref] my-session") ;; *) echo "  ★ FAIL KEEP-4b [$kl] a socket past 256 bytes lost [$kref] across a touch: [$(nocol < "$WORK/keep4b.r1")]"; keepbad=1 ;; esac
-done
-
-# KEEP-5 a new process in a recycled pid: the entry an earlier process left is older than the new record. The same socket keeps
-# [7921c3]; another socket renders the bare name, and once the job has settled the next frame shows the new socket's [f6d039].
-keepplant "$SL" good two "$JPEER" 200 "$WORK/keep5s"
-case "$(nocol < "$WORK/keep5s")" in *"[$KEEPREF] my-session") ;; *) echo "  ★ FAIL KEEP-5 [same socket] the first frame did not keep [$KEEPREF] my-session: [$(nocol < "$WORK/keep5s")]"; keepbad=1 ;; esac
-keeprec good2 "$(cat "$WORK/peerreg/good2.json")"
-KEEPREF2=$(printf '%s' "session:/tmp/cc-socks/99999.sock" | shasum -a 256 | cut -c1-6)   # f6d039
-keepplant "$SL" good2 two "$JPEER" 200 "$WORK/keep5o" 1
-case "$(nocol < "$WORK/keep5o")" in *"[$KEEPREF]"*|*"[$KEEPREF2]"*) echo "  ★ FAIL KEEP-5 [other socket] the first frame shows a reference: [$(nocol < "$WORK/keep5o")]"; keepbad=1 ;;
-  *" │ my-session") ;; *) echo "  ★ FAIL KEEP-5 [other socket] the first frame does not end with the bare name: [$(nocol < "$WORK/keep5o")]"; keepbad=1 ;; esac
-case "$(nocol < "$WORK/keep5o.next" 2>/dev/null)" in *"[$KEEPREF2] my-session") ;; *) echo "  ★ FAIL KEEP-5 [other socket] the frame after the job is not [$KEEPREF2] my-session: [$(nocol < "$WORK/keep5o.next" 2>/dev/null)]"; keepbad=1 ;; esac
-
-if [ "$KEEPBASE_OK" = yes ]; then
-  # KEEP-6 every stale frame whose socket cannot be proven unchanged is the base build's frame, byte for byte, with empty stderr,
-  # exit status 0 and exactly one derivation job; the name carries [7921c3], so a kept reference would also drop the segment.
-  # Rows: the spec's "stale frames rendered as before", plus two key tokens sharing a quote (the 21-byte sequence occurs twice).
-  for kr in "one busy" "dash busy" "long300 busy" "two big" "two b8192" "two nul" "two bsval" "two escsock" "two esckey" \
-            "two dupkey" "two overlap" "two nokey" "two cutval" "two other"; do
-    set -- $kr
-    keepplant "$SL" "$2" "$1" "$JKEEPHOOK" 200 "$WORK/keep6n"
-    keepplant "$WORK/keepbase" "$2" "$1" "$JKEEPHOOK" 200 "$WORK/keep6b"
-    cmp -s "$WORK/keep6n" "$WORK/keep6b" \
-      || { echo "  ★ FAIL KEEP-6 [entry $1, record $2] differs from the base build: new [$(nocol < "$WORK/keep6n")] base [$(nocol < "$WORK/keep6b")]"; keepbad=1; }
-    case "$(nocol < "$WORK/keep6n")" in *" │ $KEEPHOOK") ;; *) echo "  ★ FAIL KEEP-6 [entry $1, record $2] the frame does not end with the whole name: [$(nocol < "$WORK/keep6n")]"; keepbad=1 ;; esac
-    for kb in keep6n keep6b; do
-      [ ! -s "$WORK/$kb.err" ] && [ "$(cat "$WORK/$kb.rc")" = 0 ] || { echo "  ★ FAIL KEEP-6 [entry $1, record $2] $kb stderr [$(cat "$WORK/$kb.err")] or exit status $(cat "$WORK/$kb.rc")"; keepbad=1; }
-      [ "$(cat "$WORK/$kb.jq")" = 1 ] || { echo "  ★ FAIL KEEP-6 [entry $1, record $2] $kb started $(cat "$WORK/$kb.jq") derivation job(s), want 1"; keepbad=1; }
-    done
-  done
-
-  # KEEP-7 the frames the change does not target: the cold first frame, the warm steady frame, the no-registry frame and the steady
-  # frame over a "-" entry, for my-session, the empty name and the hook name at three widths, equal the base build's frames.
-  for kj in JPEER JPEERNONAME JKEEPHOOK; do
-    for c in 200 90 44; do
-      keepwrap "$SL" "$WORK/peerreg/good.json" "$c" "${!kj}" "$WORK/keep7n"
-      keepwrap "$WORK/keepbase" "$WORK/peerreg/good.json" "$c" "${!kj}" "$WORK/keep7b"
-      for kf in f1 "c$c"; do
-        case "$kf" in f1) kl=cold ;; *) kl=warm ;; esac
-        cmp -s "$WORK/keep7n.$kf" "$WORK/keep7b.$kf" && [ ! -s "$WORK/keep7n.$kf.err" ] \
-          || { echo "  ★ FAIL KEEP-7 [$kj C=$c $kl] differs from the base build: new [$(nocol < "$WORK/keep7n.$kf")] base [$(nocol < "$WORK/keep7b.$kf")] stderr [$(cat "$WORK/keep7n.$kf.err")]"; keepbad=1; }
-      done
-      [ "$kj" != JPEER ] || [ "$c" != 200 ] || case "$(nocol < "$WORK/keep7n.c200")" in *"[$KEEPREF] my-session") ;;
-        *) echo "  ★ FAIL KEEP-7 harness: the warm frame is not [$KEEPREF] my-session: [$(nocol < "$WORK/keep7n.c200")]"; keepbad=1 ;; esac
-    done
-    for kp in - "$WORK/peerreg/badjson.json"; do
-      keepwrap "$SL" "$kp" "200 90 44" "${!kj}" "$WORK/keep7n"
-      [ "$kp" = - ] || [ "$(head -n 1 "$KEEPH/.claude/sl-peer-ref/$(cat "$WORK/keep7n.pid")" 2>/dev/null)" = "-" ] \
-        || { echo "  ★ FAIL KEEP-7 harness: the badjson frames did not render over a \"-\" entry"; keepbad=1; }
-      keepwrap "$WORK/keepbase" "$kp" "200 90 44" "${!kj}" "$WORK/keep7b"
-      for c in 200 90 44; do
-        cmp -s "$WORK/keep7n.c$c" "$WORK/keep7b.c$c" && [ ! -s "$WORK/keep7n.c$c.err" ] \
-          || { echo "  ★ FAIL KEEP-7 [$kj C=$c registry ${kp##*/}] differs from the base build: new [$(nocol < "$WORK/keep7n.c$c")] base [$(nocol < "$WORK/keep7b.c$c")] stderr [$(cat "$WORK/keep7n.c$c.err")]"; keepbad=1; }
-      done
-    done
-  done
-
-  # KEEP-8 the stale same-socket frame of KEEP-1 starts the same external commands, in kind and count, as the base build's (the
-  # SUB6 shims, through ownshim.sh with the record swapped in after the warm frame), and the frame after its job has settled
-  # starts no derivation job. A shasum in each trace is the control that the traced frame was the stale one.
-  for kb in new base; do
-    case "$kb" in new) ksrc=$SL ;; *) ksrc=$WORK/keepbase ;; esac
-    rm -rf "$WORK/keep8run.$kb"; mkdir -p "$WORK/keep8run.$kb"; cp -R "$ksrc/statusline-command.sh" "$ksrc/lib" "$WORK/keep8run.$kb/"
-    rm -f "$WORK/jqcount"
-    bash "$WORK/ownshim.sh" "$WORK/keep8run.$kb" "$KEEPH" "$WORK/peerreg/good.json" "$JPEER" "$SUB6SHIM" "$WORK/keep8.$kb" \
-      "$WORK/peerreg/good-busy.json" "$WORK/countbin"
-    [ ! -e "$WORK/keep8.$kb.cold" ] && [ ! -e "$WORK/keep8.$kb.busy" ] || { echo "  ★ FAIL KEEP-8 harness: the $kb build's cache never warmed or its jobs ran past 10 s"; keepbad=1; }
-    grep -qx shasum "$WORK/keep8.$kb" || { echo "  ★ FAIL KEEP-8 harness: the $kb traced frame started no derivation job, so it was not the stale frame"; keepbad=1; }
-    [ "$(jqcount)" = 0 ] || { echo "  ★ FAIL KEEP-8 the $kb frame after the job settled started $(jqcount) derivation job(s), want 0"; keepbad=1; }
-  done
-  keep8r=$(sub6diff "$WORK/keep8.base" "$WORK/keep8.new")
-  [ "$keep8r" = same ] || { echo "  ★ FAIL KEEP-8 the stale same-socket frame starts other external commands than the base build's: $keep8r"; keepbad=1; }
-
-  # KEEP-9 cost, in process: read_peer_ref with the derivation job replaced by a no-op function (both builds still fork the same
-  # background subshell), five samples of 500 calls per build and path, the builds alternating inside one subshell. Stale path at
-  # most 1 ms per call above the base build, steady path at most 0.05 ms, with a 634-byte Claude Code shaped record and an
-  # 8100-byte record (a bounded read of the 8100-byte record alone costs about 0.1 ms, so a frame that reads the record on the
-  # steady path cannot pass). An excess is confirmed by a second, independent measurement before it fails.
-  keepip() {  # $1=record file → twenty lines, per round: new stale, base stale, new steady, base steady (seconds per 500 calls)
-    ( export HOME="$KEEPH" LC_ALL=C; now=$(date +%s); TIMEFORMAT=%3R; p=4242
-      reg="$KEEPH/.claude/sessions/$p.json"; ent="$KEEPH/.claude/sl-peer-ref/$p"
-      rm -rf "$KEEPH/.claude/sessions" "$KEEPH/.claude/sl-peer-ref"; mkdir -p "$KEEPH/.claude/sessions"; mkdir -m 700 "$KEEPH/.claude/sl-peer-ref"
-      cp "$1" "$reg"; cp "$WORK/keepent/two" "$ent"; chmod 600 "$ent"
-      past=$(date -v-10S '+%Y%m%d%H%M.%S'); k=0
-      while [ "$k" -lt 5 ]; do
-        for mode in stale steady; do
-          if [ "$mode" = stale ]; then touch -t "$past" "$ent"; touch "$reg"; else touch -t "$past" "$reg"; touch "$ent"; fi
-          for b in "$SL" "$WORK/keepbase"; do
-            . "$b/lib/collect.sh"; peer_ref_update() { :; }
-            i=0; { time while [ "$i" -lt 500 ]; do read_peer_ref "$p"; i=$((i + 1)); done; } 2>&1
-            wait
-          done
-        done
-        k=$((k + 1))
-      done )
-  }
-  keepmed() {  # stdin=keepip's twenty lines → "ok|over" and the four medians in ms per call with the two differences
-    python3 -c '
-import sys, statistics
-v = sys.stdin.read().split()
-if len(v) != 20: sys.exit(1)
-try: f = [float(x) * 2 for x in v]
-except ValueError: sys.exit(1)
-ns, bs, nt, bt = (statistics.median(f[i::4]) for i in range(4))
-print("%s %.4f %.4f %+.4f %.4f %.4f %+.4f" % ("ok" if ns - bs <= 1.0 and nt - bt <= 0.05 else "over", ns, bs, ns - bs, nt, bt, nt - bt))'
-  }
-  for kr in cc634 r8100; do
-    for ktry in 1 2; do
-      ks=$(keepip "$WORK/keepreg/$kr.json"); read -r kv kns kbs kds knt kbt kdt <<< "$(printf '%s\n' "$ks" | keepmed)"
-      [ -n "${kv:-}" ] || { echo "  ★ FAIL KEEP-9 [$kr] the timing produced no usable samples: [$(printf '%s' "$ks" | tr '\n' ' ')]"; keepbad=1; break; }
-      echo "  NOTE KEEP-9 [$kr] read_peer_ref, median of 5 x 500 calls (measurement $ktry), ms per call: stale new $kns base $kbs ($kds, bound +1), steady new $knt base $kbt ($kdt, bound +0.05)"
-      [ "$kv" = over ] || break
-      [ "$ktry" = 1 ] || { echo "  ★ FAIL KEEP-9 [$kr] read_peer_ref exceeds its bound against the base build in two measurements"; keepbad=1; }
-    done
-  done
-  rm -rf "$KEEPH/.claude/sessions" "$KEEPH/.claude/sl-peer-ref"
-fi
-
-# KEEP-10 the frame does not write the entry: with a jq that sleeps 2 s before the derivation call, the job cannot land first, so
-# the entry right after the stale same-socket frame must be the planted one (inode, mtime, size, bytes). The job then does land.
-mkdir -p "$WORK/keepslowbin"
-{ printf '#!/bin/sh\n'
-  printf 'case "$*" in *messagingSocketPath*) sleep 2 ;; esac\n'
-  printf 'exec %s "$@"\n' "$JQREAL"
-} > "$WORK/keepslowbin/jq"; chmod +x "$WORK/keepslowbin/jq"
-keepplant "$SL" busy two "$JPEER" 200 "$WORK/keep10" 0 "$WORK/keepslowbin"
-cmp -s "$WORK/keep10.pre" "$WORK/keep10.post" \
-  || { echo "  ★ FAIL KEEP-10 the stale frame itself changed the entry: before [$(cat "$WORK/keep10.pre")] after [$(cat "$WORK/keep10.post")]"; keepbad=1; }
-cmp -s "$WORK/keep10.pre" "$WORK/keep10.settled" \
-  && { echo "  ★ FAIL KEEP-10 harness: the slowed derivation job never rewrote the entry, so the check above proves nothing"; keepbad=1; }
-
-rm -rf "$KEEPH/.claude/sessions" "$KEEPH/.claude/sl-peer-ref"
-[ "$keepbad" -eq 0 ] && echo "  KEEP base pinned, planted harness, busy/idle rewrite and touch keep [7921c3] and the omission, proving spellings, recycled pid, unproven stale frames + untargeted frames = base, same commands, read_peer_ref time bounds, frame never writes the entry OK" || fail=1
+rm -rf "$NSH" "$NSH.n" "$NSH.b"
+[ "$nsbad" -eq 0 ] && echo "  NOSESS base pinned; no name and no [ref] before or after naming (first frame included), [wt:feature] kept, no peer cache, hostile record inert, layout = base empty-name frame at 200..2, 0 and RIGHT_ALIGN=false OK" || fail=1
 
 echo "── EFF. EFFORT MODE: ultracode from attachment records, /effort output and the claude argv fallback; latest event wins; quoted text never counts"
 effbad=0
