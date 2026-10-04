@@ -471,8 +471,8 @@ build_left() {
     if [ -n "$last_msg" ] || [ -n "$dur_str" ]; then
         local lm_delta="" lm_col="" lm_primary="$dur_str"
         if [ -n "$lm_epoch" ]; then
-            # (Δ) measures idle since the session's last activity, not age since the prompt: anchor on act_epoch
-            # (newest mtime of the main, subagent and Workflow worker transcripts ≈ last request; written by collect.sh) when it's a valid epoch,
+            # (Δ) measures idle since the main conversation's last activity, not age since the prompt: anchor on act_epoch
+            # (the main transcript's mtime ≈ last main request; written by collect.sh; agent transcripts deliberately ignored) when it's a valid epoch,
             # else fall back to lm_epoch (prompt submit) so a render without a usable transcript reproduces the
             # pre-change behavior. The clock-fallback label and cross-day prefix below still use lm_epoch.
             local delta_epoch="$act_epoch"

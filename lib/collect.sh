@@ -3,8 +3,7 @@
 # collect.sh — input collection: stdin JSON parsing + theme / width / git / effort collected concurrently in the background
 #
 # READS : stdin (statusline JSON), $HOME/.claude.json, $HOME/.claude/settings.json, transcript,
-#         its session directory (subagents/**/agent-*.jsonl, workflows/<runId>.json; detached token recompute only,
-#         except the mtimes of subagents/*.jsonl and subagents/workflows/*/agent-*.jsonl that parse_input stats for act_epoch),
+#         its session directory (subagents/**/agent-*.jsonl, workflows/<runId>.json; detached token recompute only),
 #         the claude process's argument list (`ps -o args=` of $PPID, effort-mode fallback only),
 #         $HOME/.claude/sl-subagents/<session_id> (subagent counts written by subagent-status-line.sh, untrusted input)
 # WRITES: cwd project_dir model session_name used_pct worktree_name effort thinking
@@ -147,26 +146,19 @@ parse_input() {
     # downstream reader already treats empty as a graceful no-op.
     case "$session_id" in ''|*[!0-9A-Za-z_-]*) session_id="" ;; esac
     case "$transcript_path" in *..*) transcript_path="" ;; esac
-    # act_epoch: the session's last-activity time = the newest mtime among its transcripts. Each transcript is appended
-    # on every request and frozen while idle, so the newest mtime tracks the last request (≈ the last prompt-cache
-    # refresh). Subagents write <transcript without .jsonl>/subagents/*.jsonl and Workflow workers write
-    # subagents/workflows/<run>/agent-*.jsonl; neither touches the main transcript, so anchoring on it alone let (Δ) grow
-    # while agents were working. Still ONE stat process: two fixed-depth globs (no find, no recursion), added only when
-    # subagents/ exists, so a session without agents runs exactly the old single-operand stat. An unmatched glob stays
-    # literal and stat's error for it goes to /dev/null. render.sh's build_left anchors the (Δ) idle delta on this;
-    # empty when the transcript is unavailable → render falls back to lm_epoch (prompt submit). BSD stat (macOS).
+    # act_epoch: the main conversation's last-activity time = the main transcript file's mtime. The transcript is appended
+    # on every request and frozen while idle, so its mtime tracks the last main request (≈ the last refresh of the main
+    # conversation's prompt cache). render.sh's build_left anchors the (Δ) idle delta on this; empty when the transcript
+    # is unavailable → render falls back to lm_epoch (prompt submit). BSD stat (macOS).
+    # Subagent and Workflow worker transcripts (<transcript without .jsonl>/subagents/*.jsonl, subagents/workflows/*/
+    # agent-*.jsonl) are deliberately NOT stat'ed: Δ's colour claims the MAIN conversation's prompt cache is warm, and
+    # subagent requests do not refresh that cache. Measured over ~2800 idle gaps: in gaps >60 min the first main request's cache-hit
+    # ratio had median 0.065 with agent activity in the gap (32/32 cold even when an agent wrote within 5 min of it) vs
+    # 0.043 with none, so counting agent writes would paint a cold cache as warm.
     act_epoch=""
     if [ -n "$transcript_path" ] && [ -f "$transcript_path" ]; then
-        local _asd="${transcript_path%.jsonl}/subagents" _amt _ae
-        if [ -d "$_asd" ]; then
-            _amt=$(stat -f %m "$transcript_path" "$_asd"/*.jsonl "$_asd"/workflows/*/agent-*.jsonl 2>/dev/null)
-        else
-            _amt=$(stat -f %m "$transcript_path" 2>/dev/null)
-        fi
-        for _ae in $_amt; do
-            case "$_ae" in ''|*[!0-9]*) continue ;; esac
-            if [ -z "$act_epoch" ] || [ "$_ae" -gt "$act_epoch" ]; then act_epoch=$_ae; fi
-        done
+        act_epoch=$(stat -f %m "$transcript_path" 2>/dev/null)
+        case "$act_epoch" in ''|*[!0-9]*) act_epoch="" ;; esac
     fi
 }
 
