@@ -918,7 +918,7 @@ peer_ref_update() {   # $1=claude pid $2=now (Unix seconds, for the age prune) â
     # ref stays "-" unless a digest passes the whitelist, and that marker is the POINT of every failure path here: publishing
     # "this record yields no reference" is what stops the next frame re-forking this same doomed job. "-" can never be displayed
     # â€” read_peer_ref accepts six hex and nothing else â€” so the marker is invisible to the line by construction.
-    local pid=$1 nowsec=$2 sock dg ref='-' tmp dest f p mt cut
+    local pid=$1 nowsec=$2 sock dg ref='-' ent tmp dest f p mt cut
     sock=$(jq -r 'if (.messagingSocketPath | type) == "string" then .messagingSocketPath else empty end' \
               "$PEER_REG_DIR/$pid.json" 2>/dev/null)
     if [ -n "$sock" ]; then                              # an unparseable file, an absent field, a non-string value and an EMPTY
@@ -943,8 +943,15 @@ peer_ref_update() {   # $1=claude pid $2=now (Unix seconds, for the age prune) â
                                                          #   through to the target either way, but replacing it is still replacing
                                                          #   something we did not create. Mirrors the read side's own -L test.
     [ ! -e "$dest" ] || [ -f "$dest" ] || return 0
+    # Line 1 is the reference (or the "-" marker alone); line 2 is the exact socket string it was hashed from, which is what lets a
+    # later frame keep the reference across a registry rewrite that names the same socket (peer_ref_keep). One line cannot hold a
+    # string with a line feed in it, so such a socket gets no line 2 and is simply never kept.
+    ent=$ref$'\n'
+    if [ "$ref" != - ]; then
+        case "$sock" in *$'\n'*) ;; *) ent=$ent$sock$'\n' ;; esac
+    fi
     tmp="$PEER_REF_DIR/.$pid.$$"                         # write-then-rename: a concurrent frame can never read a partial value
-    printf '%s\n' "$ref" > "$tmp" 2>/dev/null && mv -f "$tmp" "$dest" 2>/dev/null
+    printf '%s' "$ent" > "$tmp" 2>/dev/null && mv -f "$tmp" "$dest" 2>/dev/null
     rm -f "$tmp" 2>/dev/null
     # Disk hygiene by age, not by liveness: unlike the PATH_CLICK map this record can correct itself from the registry, so there is
     # nothing for a ps sweep to fix â€” only stale files to remove. The window is RL_REG_TTL (7d), the longest retention the script
