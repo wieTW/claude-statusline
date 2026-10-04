@@ -865,6 +865,8 @@ tokens_update() {   # $1=transcript_path $2=sid $3=now — detached worker: gate
 #    instead of re-forking a doomed job every frame; only six-hex values are ever displayed, so that marker cannot reach the line.
 PEER_REG_DIR="$HOME/.claude/sessions"
 PEER_REF_DIR="$HOME/.claude/sl-peer-ref"
+PEER_REG_MAX=8192   # bytes of the registry record a stale frame reads to prove the socket unchanged (about 13x the largest live record)
+PEER_SOCK_RE=$'"messagingSocketPath"[ \t\n\r]*:[ \t\n\r]*"([^"]*)"'   # the key, JSON whitespace, a colon, the string value
 peer_ref=""      # "" = no reference available; any other value has passed the ^[0-9a-f]{6}$ whitelist
 
 # Foreground: the whole per-frame cost of this feature. Steady state = two file tests, one builtin read and one glob, zero forks.
@@ -904,9 +906,37 @@ read_peer_ref() {   # $1=claude pid (the caller passes $PPID from the main shell
         # record's own mtime, so a Claude Code build that starts writing a usable record is picked up on the next frame after it does.
         return 0
     fi
+    [ -f "$cache" ] && peer_ref_keep "$reg" "$cache"        # stale: keep the entry's reference if the record names its socket
     peer_ref_update "$1" "$now" >/dev/null 2>&1 </dev/null &   # cold or stale → derive for the NEXT frame, never for this one.
     return 0                                                #   </dev/null per the stdin hard rule; both streams discarded so a
 }                                                           #   failing jq/shasum can never interleave with the rendered line.
+
+# Stale frame only: keep the entry's reference when the record PROVABLY names the socket string the reference was hashed from (line 2
+# of the entry). The reference is a function of that string alone, so the same string means the same reference, the one Claude
+# Code's agent listing shows. "Provably" means this builtin reading of the record must agree with the job's jq; whatever it cannot
+# prove falls back to the frame the build before this rule rendered (no reference, the job started all the same). The five
+# conditions are the ones the spec states, numbered below. A separate function rather than inline code in read_peer_ref because
+# bash copies a function body on every call: inlined, the steady state measured +0.003..0.006 ms per frame; called, within noise.
+peer_ref_keep() {   # $1=registry record $2=cache entry → peer_ref=<the entry's reference> when all five conditions hold
+    local v s rec sk
+    { IFS= read -r -n 7 v; IFS= read -r -n 257 s; } 2>/dev/null < "$2"   # 257: a line 2 past the 256-byte cap can never match
+    case "$v" in
+        [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;            # 1. line 1 is a reference (not the "-" marker) ...
+        *) return 0 ;;
+    esac
+    [ -n "$s" ] || return 0                                             #    ... and line 2 records a socket
+    IFS= read -r -d '' -n "$PEER_REG_MAX" rec 2>/dev/null < "$1" && return 0
+                                     # 2. success means the read stopped at a NUL or filled the bound; only a read that hit
+                                     #    end-of-file holds the whole record (so a record of exactly PEER_REG_MAX bytes is refused)
+    case "$rec" in
+        *\\*) return 0 ;;            # 3. no backslash: no escapes, so every string's bytes are its decoded value
+        *'"messagingSocketPath"'*'"messagingSocketPath"'*|*'"messagingSocketPath"messagingSocketPath"'*) return 0 ;;
+    esac                             # 4. the key at most once (jq takes the last of two), counting two that share a quote
+    [[ $rec =~ $PEER_SOCK_RE ]] || return 0                             # 4. ... and present; 5. followed by a colon and a string
+    sk=${BASH_REMATCH[1]}; sk=${sk:0:256}                               #    cut where the job's cap cuts (LC_ALL=C: bytes)
+    [ "$sk" = "$s" ] && peer_ref=$v                                     #    and equal to line 2, which is non-empty, so sk is too
+    return 0
+}
 
 # Detached worker: derive this session's reference and publish it for the next frame. Exactly one field is read from the record and
 # only when its JSON type is string; the value is capped at 256 characters like every other external string; the result is published
