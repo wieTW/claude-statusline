@@ -24,7 +24,7 @@
 #
 # Only the marker and the elapsed time are aligned; nothing else is padded, so every description starts at the same
 # column and the " │ " after it need not line up across rows.
-# marker: the class name padded to 4 columns (RUN/DONE green, IDLE/PEND grey, PAUS orange, FAIL/KILL red).
+# marker: the class name padded to 4 columns (RUN green, IDLE/PEND/DONE grey, PAUS orange, FAIL/KILL red).
 # elapsed: now - startTime, right-aligned to 5 inside brackets ("[  12m]"), "45s" under a minute and fmt_dur's
 # "12m"/"1H15m"/"1D3H" from there; a longer value widens the brackets instead of being cut. It keeps counting on
 # finished rows because the payload has no end time. ctx%: round half up of 100 * tokenCount / contextWindowSize, red
@@ -413,8 +413,8 @@ while IFS= read -r sa_id <&4; do
         [ "$sa_dtrim" != "$_trim" ] || sa_label=""
     fi
     case "$sa_class" in
-        RUN|DONE)  sa_mcol=$GR ;;
-        IDLE|PEND) sa_mcol=$DM ;;
+        RUN)       sa_mcol=$GR ;;
+        IDLE|PEND|DONE) sa_mcol=$DM ;;
         PAUS)      sa_mcol=$OG ;;
         *)         sa_mcol=$RD ;;             # FAIL, KILL
     esac

@@ -3147,7 +3147,7 @@ for sa6st in mystery Running ABSENT; do
   sactl_check "$sa6o" || sa6bad=1
 done
 # Marker colours follow the class.
-for sa6pair in "running|$SA16|IDLE|$SADM" "running||RUN|$SAGR" "completed||DONE|$SAGR" "pending||PEND|$SADM" \
+for sa6pair in "running|$SA16|IDLE|$SADM" "running||RUN|$SAGR" "completed||DONE|$SADM" "pending||PEND|$SADM" \
                "paused||PAUS|$SAOG" "failed||FAIL|$SARD" "killed||KILL|$SARD"; do
   sa6s=${sa6pair%%|*}; sa6r=${sa6pair#*|}; sa6smp=${sa6r%%|*}; sa6r=${sa6r#*|}; sa6m=${sa6r%%|*}; sa6want=${sa6r#*|}
   sa6c=$(sarun "$(samk claude-sonnet-5 1000000 DESCR LABEL 120 5000 "$sa6s" '' "$sa6smp")" | saraw tid)
