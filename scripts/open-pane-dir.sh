@@ -20,9 +20,13 @@ MAP_DIR="$HOME/.claude/sl-cwd"
 
 fail() {   # a Smart Selection action's stdout/stderr goes nowhere, so a desktop notification is the only user-visible
            # channel. SL_OPEN_NOTIFY=0 suppresses it (the test suite exercises these paths and must stay silent).
+           # The message carries untrusted text (a directory name, a tty string), so it reaches AppleScript as a run
+           # argument, never spliced into the script source: a quote in it would end the string and run the rest.
+           # SL_OPEN_OSASCRIPT replaces osascript for the notification only (the test suite points it at a stub).
     printf 'open-pane-dir: %s\n' "$1" >&2
     [ "${SL_OPEN_NOTIFY:-1}" = "0" ] || \
-        /usr/bin/osascript -e "display notification \"$1\" with title \"claude-statusline\"" >/dev/null 2>&1
+        "${SL_OPEN_OSASCRIPT:-/usr/bin/osascript}" -e 'on run argv' \
+            -e 'display notification (item 1 of argv) with title "claude-statusline"' -e 'end run' "$1" >/dev/null 2>&1
     exit 1
 }
 
