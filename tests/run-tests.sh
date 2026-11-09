@@ -1719,6 +1719,17 @@ xdedup=$(printf '%s\n' \
   '{"type":"user","message":{"role":"user"}}' \
   | ( . "$SL/lib/collect.sh"; _sum_inout ))
 case "$xdedup" in 135) echo "  X dedup by message.id → 135 (not 165) OK" ;; *) echo "  ★ FAIL X expected 135 got [$xdedup]"; fail=1 ;; esac
+# XBAD: one bad line must not blank the subagent total. A subagent transcript Claude Code is still writing ends in a partial
+# line, and a row may carry a usage of the wrong type; each is skipped and the other rows still count, as in the main-transcript
+# sibling. m1 (10+5) and m2 (100+20) are good rows; the truncated row and the string count add nothing → 135.
+xbad=$(printf '%s\n' \
+  '{"message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":5}}}' \
+  '{"message":{"id":"m9","usage":{"input_tok' \
+  '{"message":{"id":"m8","usage":{"input_tokens":"7","output_tokens":1}}}' \
+  '[1,2]' \
+  '{"message":{"id":"m2","usage":{"input_tokens":100,"output_tokens":20}}}' \
+  | ( . "$SL/lib/collect.sh"; _sum_inout ))
+case "$xbad" in 135) echo "  XBAD partial line + wrong-type usage + non-object row skipped → 135 OK" ;; *) echo "  ★ FAIL XBAD expected 135 got [$xbad]"; fail=1 ;; esac
 
 echo "── X2. tokens_update prunes eight-, twelve- and thirteen-field T-lines whose main_mtime is older than RL_REG_TTL, exact-matches sid, keeps other shapes"
 # HOME=FAKE_HOME so TOKENS_CACHE resolves into the sandbox, NOT the real ~/.claude cache. 'ancient' mtime=1 → pruned;
