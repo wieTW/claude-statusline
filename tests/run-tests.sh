@@ -1298,6 +1298,15 @@ uage "$UTP" 600; uage "$USUB/agent-a1.meta.json" 30
 u14=$(run 200 "$JU" | strip)
 case "$u14" in *"09:30 (10m)"*|*"09:30 (11m)"*) echo "  U14 no agent transcript → main-transcript anchor (10m) OK" ;; *) echo "  ★ FAIL U14 expected 09:30 (10m): [$u14]"; fail=1 ;; esac
 rm -rf "$USD"
+# U15 a numeric tail that is not a canonical epoch (a leading zero, which shell arithmetic reads as octal, or more digits
+# than an epoch, which overflows) is no epoch: no arithmetic error on stderr, no bogus (Δ), the file shown verbatim like U5.
+for u15t in 0899 18446744073709551000; do
+  printf '09:30 %s\n' "$u15t" > "$LMF"
+  u15=$(run 200 "$JNOTP" 2>"$WORK/u15.err" | strip)
+  if [ -s "$WORK/u15.err" ]; then echo "  ★ FAIL U15 tail $u15t wrote stderr: [$(head -1 "$WORK/u15.err")]"; fail=1
+  else case "$u15" in *"09:30 $u15t"*) echo "  U15 non-canonical tail $u15t shown verbatim, stderr empty OK" ;;
+         *) echo "  ★ FAIL U15 tail $u15t expected verbatim 09:30 $u15t: [$u15]"; fail=1 ;; esac; fi
+done
 printf '06-07 19:38\n' > "$LMF"   # restore baseline
 
 echo "── DUR. SESSION DURATION drives the time segment: cost.total_duration_ms → '<dur> (Δ)', replaces clock, keeps Δ, format boundaries"
