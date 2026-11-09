@@ -4226,6 +4226,21 @@ effscancase EFF-38 "" "$EFFD/d-quoted.jsonl"
 
 [ "$effbad" -eq 0 ] && echo "  EFF display rules, attachment + /effort events, latest-event-wins turn-off, quoted text ignored, whole-file scan, argv fallback + its gates, failed source OK" || fail=1
 
+echo "── MUT. scripts/mutation-check.sh puts the source back when the run is hung up (terminal closed mid-suite)"
+# A stand-in suite that takes a second, so the HUP lands while the mutated source is on disk. TMPDIR keeps the pristine
+# copy under $WORK, so a run that dies without restoring cannot leave it in the real TMPDIR.
+mutbad=0; MUTD="$WORK/mut"; mkdir -p "$MUTD"
+printf 'keep me\n' > "$MUTD/target.txt"
+printf '#!/bin/bash\nsleep 1\nexit 1\n' > "$MUTD/slow-suite.sh"
+env TMPDIR="$MUTD" MUTATION_SUITE="$MUTD/slow-suite.sh" bash "$SL/scripts/mutation-check.sh" "$MUTD/target.txt" 'keep me' 'MUTATED' \
+  >/dev/null 2>&1 &
+mutpid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q MUTATED "$MUTD/target.txt" && break; sleep 0.05; done
+grep -q MUTATED "$MUTD/target.txt" || { echo "  ★ FAIL MUT the mutation was never applied, so the hang-up went untested"; mutbad=1; }
+kill -HUP "$mutpid" 2>/dev/null; wait "$mutpid" 2>/dev/null
+[ "$(cat "$MUTD/target.txt")" = "keep me" ] || { echo "  ★ FAIL MUT source left mutated after SIGHUP: [$(cat "$MUTD/target.txt")]"; mutbad=1; }
+[ "$mutbad" -eq 0 ] && echo "  MUT SIGHUP mid-suite → source restored OK" || fail=1
+
 echo "── G. perf: 10 frames"
 time (for _ in 1 2 3 4 5 6 7 8 9 10; do run 140 "$J" >/dev/null; done)
 
