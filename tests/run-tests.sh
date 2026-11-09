@@ -2324,7 +2324,19 @@ out=$(SL_OPEN_NOTIFY=0 HOME="$FAKE_HOME" bash "$OPENER" '/dev/../etc/passwd' 2>&
 [ "$rc" -eq 1 ] || { echo "  ★ FAIL CLK traversal tty exit=$rc"; cbad=1; }
 out=$(SL_OPEN_NOTIFY=0 HOME="$FAKE_HOME" bash "$OPENER" /dev/ttys999 2>&1); rc=$?
 [ "$rc" -eq 1 ] || { echo "  ★ FAIL CLK unknown pane should fail, exit=$rc"; cbad=1; }
-[ "$cbad" -eq 0 ] && echo "  CLK publish + reap + private perms + disable + opener guards OK" || fail=1
+# notification text is data, never AppleScript source: a quote in a directory name or tty string must not end the string
+# and run the rest. SL_OPEN_OSASCRIPT points the notification at a stub that only records its arguments, so the suite stays
+# silent. The payload's injected command touches a marker, and its (item 2 of {1}) raises before any notification shows.
+CLKSTUB="$WORK/clk-osascript"; CLKARGS="$WORK/clk-osascript.args"; CLKPWN="$WORK/clk-pwned"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "%s"\n' "$CLKARGS" > "$CLKSTUB"; chmod +x "$CLKSTUB"
+clkp="x\" & (do shell script \"touch $CLKPWN\") & (item 2 of {1}) & \""
+SL_OPEN_OSASCRIPT="$CLKSTUB" HOME="$FAKE_HOME" bash "$OPENER" "$clkp" >/dev/null 2>&1
+[ -e "$CLKPWN" ] && { echo "  ★ FAIL CLK notification text ran as AppleScript (injected command executed)"; cbad=1; }
+grep -qF "unexpected tty: $clkp" "$CLKARGS" 2>/dev/null \
+  || { echo "  ★ FAIL CLK notification did not receive the message as a plain argument"; cbad=1; }
+grep -A1 -x -e '-e' "$CLKARGS" 2>/dev/null | grep -qF 'do shell script' \
+  && { echo "  ★ FAIL CLK the message was spliced into the AppleScript source"; cbad=1; }
+[ "$cbad" -eq 0 ] && echo "  CLK publish + reap + private perms + disable + opener guards + inert notification text OK" || fail=1
 
 echo "── Q. alternate-billing quota field"
 # A session billing somewhere other than the personal subscription must not show
