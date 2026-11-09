@@ -60,7 +60,7 @@ restore() {
     fi
     rm -f "$pristine"
 }
-trap 'restore; exit 3' INT TERM
+trap 'restore; exit 3' INT TERM HUP
 
 # Exactly one occurrence, or we are not mutating what the caller thinks we are.
 python3 - "$target" "$old" "$new" <<'PY'
@@ -79,7 +79,7 @@ if [ "$rc" -ne 0 ]; then restore; exit 2; fi
 out=$(cd "$SL" && bash "$SUITE" 2>&1); suite_rc=$?
 printf '%s\n' "$out" | grep '★ FAIL'
 restore
-trap - INT TERM
+trap - INT TERM HUP
 
 if [ "$suite_rc" -ne 0 ]; then
     printf 'GUARDED — the suite went red (rc=%s). Source restored.\n' "$suite_rc"
