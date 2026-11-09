@@ -4241,6 +4241,18 @@ kill -HUP "$mutpid" 2>/dev/null; wait "$mutpid" 2>/dev/null
 [ "$(cat "$MUTD/target.txt")" = "keep me" ] || { echo "  ★ FAIL MUT source left mutated after SIGHUP: [$(cat "$MUTD/target.txt")]"; mutbad=1; }
 [ "$mutbad" -eq 0 ] && echo "  MUT SIGHUP mid-suite → source restored OK" || fail=1
 
+echo "── INST. install.sh: a symlinked settings.json stays a link to its updated target"
+# HOME and CLAUDE_SETTINGS both point under $WORK, so the installer never sees the real ~/.claude.
+instbad=0; INSTD="$WORK/inst"; mkdir -p "$INSTD/home/.claude" "$INSTD/dotfiles"
+printf '{"model":"opus"}\n' > "$INSTD/dotfiles/settings.json"
+ln -s "$INSTD/dotfiles/settings.json" "$INSTD/home/.claude/settings.json"
+inst=$(env HOME="$INSTD/home" CLAUDE_SETTINGS="$INSTD/home/.claude/settings.json" bash "$SL/install.sh" 30 2>&1); instrc=$?
+[ "$instrc" -eq 0 ] || { echo "  ★ FAIL INST exit $instrc: [$inst]"; instbad=1; }
+[ -L "$INSTD/home/.claude/settings.json" ] || { echo "  ★ FAIL INST the settings symlink was replaced by a regular file"; instbad=1; }
+instv=$(jq -c '[.model, .statusLine.refreshInterval]' "$INSTD/dotfiles/settings.json" 2>&1)
+[ "$instv" = '["opus",30]' ] || { echo "  ★ FAIL INST link target not updated in place: [$instv]"; instbad=1; }
+[ "$instbad" -eq 0 ] && echo "  INST symlinked settings.json kept as a link, target merged OK" || fail=1
+
 echo "── G. perf: 10 frames"
 time (for _ in 1 2 3 4 5 6 7 8 9 10; do run 140 "$J" >/dev/null; done)
 
