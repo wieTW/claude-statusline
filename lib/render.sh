@@ -435,9 +435,11 @@ build_left() {
                 # File is now "HH:MM <epoch>" (hook writes both). Split off the trailing all-digit epoch so we can age it into a Δ;
                 # an old "MM-DD HH:MM" file (no numeric tail) leaves lm_epoch empty and is shown verbatim — backward compatible for
                 # sessions whose file the updated hook hasn't rewritten yet.
+                # The tail goes into shell arithmetic, so only a canonical decimal of at most ten digits counts as an epoch:
+                # a leading zero would be read as octal (08 is an error) and more digits would overflow.
                 lm_epoch=${last_msg##* }
                 case "$lm_epoch" in
-                    ''|*[!0-9]*) lm_epoch="" ;;                       # no epoch tail → keep last_msg as the whole raw string
+                    ''|*[!0-9]*|0?*|???????????*) lm_epoch="" ;;      # no epoch tail → keep last_msg as the whole raw string
                     *) last_msg=${last_msg% *} ;;                     # time label = everything before the last space
                 esac
             fi
