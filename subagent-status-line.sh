@@ -435,7 +435,7 @@ exec 4<&-
 if [ ${#sa_out[@]} -gt 0 ]; then
     # shellcheck disable=SC2016  # $ARGS / $i are jq variables
     jq -cn 'range(0; ($ARGS.positional | length); 2) as $i
-            | {id: $ARGS.positional[$i], content: $ARGS.positional[$i + 1]}' --args "${sa_out[@]}" </dev/null
+            | {id: $ARGS.positional[$i], content: $ARGS.positional[$i + 1]}' --args -- "${sa_out[@]}" </dev/null
 fi
 if [ -n "$sa_now_ms" ]; then
     sa_state_write "$sa_sid" "$(( 10#$sa_now_ms / 1000 ))" \
