@@ -3058,7 +3058,12 @@ sa4core=$(sarun "$(samk claude-sonnet-5 1000000 DESCRIPTION 'a very long activit
 sa4u=$(sarun "$(samk claude-sonnet-5 1000000 DESCRIPTION 'a very long activity label that cannot possibly fit' '' 50000 running)" | saraw tid | nocol)
 [ "$sa4u" = "${SAPFX}DESCRIPTION │ 5% │ 50K │ Sonnet 5(1M) │ a very long activity label that cannot possibly fit" ] \
   || { echo "  ★ FAIL unbounded render: [$sa4u]"; sa4bad=1; }
-[ "$sa4bad" -eq 0 ] && echo "  ESC/C1 stripped, structural surprises inert, 256-cap, settled narrowing order OK" || fail=1
+# (h) a task id that starts with "-" is still copied verbatim: jq must not read it as an option (an unknown one aborts every
+#     row, a known cluster such as -abc is swallowed and shifts every later id/content pair)
+sa4dash=$(sarun '{"columns":120,"tasks":[{"id":"-x","status":"running","model":"claude-sonnet-5","description":"one"},{"id":"-abc","status":"running","model":"claude-sonnet-5","description":"two"},{"id":"--n","status":"running","model":"claude-sonnet-5","description":"three"}]}' 2>/dev/null \
+  | jq -r '.id' 2>/dev/null | tr '\n' ' ')
+[ "$sa4dash" = "-x -abc --n " ] || { echo "  ★ FAIL ids starting with - not emitted verbatim: got [$sa4dash], want [-x -abc --n ]"; sa4bad=1; }
+[ "$sa4bad" -eq 0 ] && echo "  ESC/C1 stripped, structural surprises inert, 256-cap, settled narrowing order, dash-leading ids verbatim OK" || fail=1
 
 echo "── SA5. SUBAGENT: second-layout row — part order, joiners, only marker and elapsed aligned, colour roles, shared palette"
 sa5bad=0
