@@ -57,7 +57,11 @@ fi
 mkdir -p "$(dirname "$SETTINGS")"
 
 # ── merge (or create) ─────────────────────────────────────────────────────────────────────────
-tmp=$(mktemp "${SETTINGS}.XXXXXX")
+# A settings.json that is a symlink to a regular file (a dotfiles checkout) is written at its target: mv onto the link
+# itself would replace the link with a plain file and silently detach the dotfiles copy. The backup stays next to the link.
+TARGET=$SETTINGS
+if [ -L "$SETTINGS" ] && [ -f "$SETTINGS" ]; then TARGET=$(readlink -f "$SETTINGS"); fi
+tmp=$(mktemp "${TARGET}.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 if [ -f "$SETTINGS" ]; then
     if ! jq empty "$SETTINGS" 2>/dev/null; then
@@ -72,7 +76,7 @@ if [ -f "$SETTINGS" ]; then
        '.statusLine = ((.statusLine // {}) + $sl)
         | if ($sl | has("refreshInterval")) then . else .statusLine |= del(.refreshInterval) end' \
        "$SETTINGS" > "$tmp"
-    mv "$tmp" "$SETTINGS"
+    mv "$tmp" "$TARGET"
     echo "install: updated $SETTINGS (backup: $backup)"
 else
     jq -n --argjson sl "$SL_PATCH" '{statusLine:$sl}' > "$tmp"
