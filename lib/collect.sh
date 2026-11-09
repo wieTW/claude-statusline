@@ -660,7 +660,9 @@ _JQ_TOK='def tok($l): ($l.message.usage) as $u
           end
       end;
     def toksum: .s + ([.m[] | .[0] + .[1]] | add // 0);'
-_sum_inout() { jq -n "$_JQ_TOK"' reduce inputs as $l ({s:0,m:{}}; tok($l)) | toksum' 2>/dev/null; }
+# Lines are read raw and parsed one by one (fromjson?) and tok runs inside try, as in _sum_main: a subagent transcript still
+# being written ends in a partial line, and one bad line must skip only itself, not blank the whole subagent total.
+_sum_inout() { jq -n -R "$_JQ_TOK"' reduce (inputs | fromjson?) as $l ({s:0,m:{}}; . as $st | try tok($l) catch $st) | toksum' 2>/dev/null; }
 
 # The main transcript's sibling of _sum_inout: one streamed pass that prints "<session_tokens> <reused>", so the main transcript
 # is still read by one jq per recompute. The token step is the same tok, so the session total is the one _sum_inout gives.
