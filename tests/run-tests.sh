@@ -4542,6 +4542,40 @@ instv=$(jq -c '[.model, .statusLine.refreshInterval]' "$INSTD/dotfiles/settings.
 [ "$instv" = '["opus",30]' ] || { echo "  ★ FAIL INST link target not updated in place: [$instv]"; instbad=1; }
 [ "$instbad" -eq 0 ] && echo "  INST symlinked settings.json kept as a link, target merged OK" || fail=1
 
+echo "── TTY. terminal ownership: the status line and its jobs never write a terminal device or a title/tab/badge escape"
+# Requirement "Out-of-pane needs-you signal comes from the terminal's agent status": the tab signal is iTerm2's own session
+# status, so no shell source here may open /dev/tty or /dev/ttys* for writing, nor carry OSC 0/1/2/6/1337 (title, icon, tab
+# title, tab colour/badge/user var). `stty size 2>/dev/null </dev/tty` is a read and passes. Comment lines are skipped.
+ttyguard() {  # $@=files → prints "FAIL <file>:<line>: <text>" per hit, nothing when clean
+  local f esc=$'\033'
+  for f in "$@"; do
+    grep -nE -e '(^|[^<])[0-9&]?>>?[[:space:]]*["'"'"']?(/dev/tty|\$\{?[A-Za-z_]*tty)' \
+             -e '(tee|of=)[[:space:]]*["'"'"']?(-a[[:space:]]+)?/dev/tty' \
+             -e "(\\\\033|\\\\e|\\\\x1[bB]|\\\\u001[bB]|\\\\0?33|$esc)\\]((0|1|2|6)|1337)[;=]" "$f" 2>/dev/null \
+      | grep -vE '^[0-9]+:[[:space:]]*#' | sed "s|^|FAIL ${f#$SL/}:|"
+  done
+}
+ttybad=0
+ttyfiles=("$SL/statusline-command.sh" "$SL/subagent-status-line.sh" "$SL"/lib/*.sh)
+for f in "${ttyfiles[@]}"; do [ -f "$f" ] || { echo "  ★ FAIL TTY guarded file missing: $f"; ttybad=1; }; done
+ttyout=$(ttyguard "${ttyfiles[@]}")
+[ -z "$ttyout" ] || { printf '  ★ %s\n' "$ttyout"; ttybad=1; }
+# The guard itself: a title write in each spelling is flagged, the size read is not.
+TTYD="$WORK/ttyguard"; mkdir -p "$TTYD"
+printf '%s\n' "printf '\\033]1;x\\007' > /dev/ttys001" > "$TTYD/w1.sh"
+printf '%s\n' "printf '\\e]2;x\\a' >/dev/tty" > "$TTYD/w2.sh"
+printf '%s\n' "printf '\\033]1337;SetBadgeFormat=eA==\\007'" > "$TTYD/w3.sh"
+printf '%s\n' 'echo hi | tee /dev/tty' > "$TTYD/w4.sh"
+printf '%s\n' 'size=$(stty size 2>/dev/null </dev/tty)' > "$TTYD/r1.sh"
+printf '%s\n' "printf '\\033]8;;file:///x\\033\\\\' ; # OSC 8 is a link, not a title" > "$TTYD/r2.sh"
+for w in w1 w2 w3 w4; do
+  [ -n "$(ttyguard "$TTYD/$w.sh")" ] || { echo "  ★ FAIL TTY guard missed the write in $w.sh"; ttybad=1; }
+done
+for r in r1 r2; do
+  [ -z "$(ttyguard "$TTYD/$r.sh")" ] || { echo "  ★ FAIL TTY guard flagged the read-only line in $r.sh"; ttybad=1; }
+done
+[ "$ttybad" -eq 0 ] && echo "  TTY no terminal write or title/tab/badge OSC in statusline-command.sh, subagent-status-line.sh, lib/*.sh; guard flags 4 writer spellings, passes the stty read OK" || fail=1
+
 echo "── G. perf: 10 frames"
 time (for _ in 1 2 3 4 5 6 7 8 9 10; do run 140 "$J" >/dev/null; done)
 

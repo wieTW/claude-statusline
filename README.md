@@ -115,6 +115,13 @@ name (step 11), and the whole segment just before the 5h countdown collapses (st
 executable, or a Claude Code update that makes the state undeterminable all mean no segment, never a wrong one.
 `SESSION_STATE=false` turns it off completely: no job, no reads, the line is exactly what it was without the feature.
 
+While Claude Code shows a question dialog it hides the status line and does not call the status line command, so
+`needs you` is not drawn then, and no frame is drawn either. To spot a waiting session from another tab, look at that
+tab's own iTerm2 status (`waiting`, blue dot, shown in the tab subtitle when iTerm2's "Show session status in tab
+subtitle" preference is on). Its source is the iTerm2 Claude Code integration (`it2 handle-agent-hook`), not the status
+line: the status line never writes the tab title or any terminal escape, and a test guards that. Without that
+integration a waiting session is visible only in its own pane, once a frame is drawn.
+
 ### How the context % is computed
 
 Claude Code's `used_percentage` field and its own `Context low (N% remaining)` warning do **not** agree: the warning
