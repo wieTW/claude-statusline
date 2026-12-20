@@ -6,6 +6,7 @@
 #         its session directory (subagents/**/agent-*.jsonl, workflows/<runId>.json; detached token recompute only),
 #         the claude process's argument list (`ps -o args=` of $PPID, effort-mode fallback only),
 #         $HOME/.claude/sl-subagents/<session_id> (subagent counts written by subagent-status-line.sh, untrusted input)
+#         $HOME/.claude/sessions/<claude pid>.json (status only) and $HOME/.claude/sl-state/<claude pid> (session state, untrusted)
 # WRITES: cwd project_dir model session_name used_pct worktree_name effort thinking
 #         five_h seven_d five_reset seven_reset session_id transcript_path exceeds_200k dur_ms api_ms now act_epoch
 #         git_branch git_dirty git_ins git_del effort_mode _theme term_cols
@@ -13,6 +14,7 @@
 #         session_tokens subagent_tokens agents_top agents_gone agents_reused burn_tte
 #         quota_label quota_pct quota_sev quota_at
 #         sub_fail sub_kill sub_paus sub_run sub_idle sub_pend sub_done
+#         state_label state_detail state_role
 #
 # Sync model: background jobs run via process substitution opening an FD; a read blocks until that job hits EOF, which is the
 # sync point — no wait / temp file needed. Jobs are independent and run in parallel, so wall-clock = the slowest one, not the sum.
@@ -797,6 +799,88 @@ cwdmap_update() {   # $1=cwd $2=claude pid — detached worker: publish, then re
         case $p in ''|*[!0-9]*) continue ;; esac          # skip the literal glob when the dir is empty, and any stray file
         case $alive in *" $p "*) ;; *) rm -f "$f" 2>/dev/null ;; esac
     done
+}
+
+# ── Session state (session-state-segment) ─────────────────────────────────────────────────────────────────────────────────
+# What this pane's session is doing (needs you / running / wait agent / wait cmd / bg / stall?). The derivation is an external
+# script ($SESSION_STATE_CMD --pid <claude pid> → "TAG\tdetail\tname"), ~21 ms of python, so it never runs in the frame: a
+# detached job writes its answer to ~/.claude/sl-state/<claude pid> as "V1 <epoch> TAG\tdetail" and the NEXT frame reads it.
+# Same shape as the cwd map above: one file per claude pid, no lock, temp file + mv, dead pids reaped with one ps -A.
+# The frame also reads Claude Code's own registry status (~/.claude/sessions/<claude pid>.json) and lets it override the
+# one-frame-old record, so "needs you" shows on the first frame Claude Code waits, and a stale "running" cannot outlive a turn.
+STATE_DIR="$HOME/.claude/sl-state"
+STATE_TAGS=" NEEDS-YOU IDLE RUN WAIT-AGENT WAIT-TOOL BG STALL? UNKNOWN "   # every tag the script prints; anything else is refused
+start_state_job() {   # $1=claude pid (the caller passes $PPID from the main shell)
+    case "$1" in ''|*[!0-9]*) return 0 ;; esac
+    case "$now" in ''|*[!0-9]*) return 0 ;; esac
+    state_update "$1" "$now" >/dev/null 2>&1 </dev/null &
+}
+
+state_update() {   # $1=claude pid $2=epoch — detached worker: derive, keep the old record on any failure, reap gone pids
+    umask 077                                            # holds session states: private (600/700), subshell-scoped
+    local line tag rest detail tmp f p alive
+    line=$("$SESSION_STATE_CMD" --pid "$1" </dev/null 2>/dev/null) && [ -n "$line" ] && {
+        line=${line%%$'\n'*}                             # first line only
+        tag=${line%%$'\t'*}; rest=${line#*$'\t'}
+        case "$line" in *$'\t'*) detail=${rest%%$'\t'*} ;; *) detail="" ;; esac
+        case "$STATE_TAGS" in *" $tag "*) ;; *) tag="" ;; esac
+        if [ -n "$tag" ] && [ ! -L "$STATE_DIR" ] && mkdir -p "$STATE_DIR" 2>/dev/null; then
+            tmp="$STATE_DIR/.$1.$$"
+            printf 'V1 %s %s\t%s\n' "$2" "$tag" "$detail" > "$tmp" 2>/dev/null && mv -f "$tmp" "$STATE_DIR/$1" 2>/dev/null
+            rm -f "$tmp" 2>/dev/null
+        fi
+    }
+    [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ] || return 0
+    alive=" $(/bin/ps -A -o pid= 2>/dev/null | tr -s ' \n' '  ') "   # ps, not kill -0: EPERM on another user's pid looks gone
+    [ "$alive" != "  " ] || return 0                     # ps failed: reap nothing rather than everything
+    for f in "$STATE_DIR"/*; do
+        p=${f##*/}
+        case $p in ''|*[!0-9]*) continue ;; esac
+        case $alive in *" $p "*) ;; *) rm -f "$f" 2>/dev/null ;; esac
+    done
+}
+
+# Builtins only, zero forks. Sets state_label / state_detail / state_role ("" = no segment). Decision (spec "Session-state tag
+# and label"): registry waiting → needs you, whatever the record; busy + fresh RUN / WAIT-AGENT / WAIT-TOOL / BG / STALL? →
+# running / wait agent / wait cmd / bg / stall?; idle + fresh WAIT-AGENT → wait agent; everything else → nothing. Both files
+# are untrusted: the registry is used only as one of three literal status values; the record must be a regular file (not a
+# link) in a real directory, "V1", a numeric epoch within SL_STATE_TTL and at most 5 s ahead, a whitelisted tag; its detail
+# keeps printable ASCII only, cut to 24 characters.
+read_state() {   # $1=claude pid
+    state_label=""; state_detail=""; state_role=""
+    case "$1" in ''|*[!0-9]*) return 0 ;; esac
+    case "$now" in ''|*[!0-9]*) return 0 ;; esac
+    local reg="$HOME/.claude/sessions/$1.json" rec="$STATE_DIR/$1" l s ep tag d="" ttl=${SL_STATE_TTL:-90}
+    [ ! -L "$reg" ] && [ -f "$reg" ] || return 0
+    IFS= read -r -n 65536 l < "$reg" 2>/dev/null
+    case "$l" in *'"status":"'*) s=${l#*\"status\":\"}; s=${s%%\"*} ;; *) return 0 ;; esac
+    case "$s" in
+        waiting) state_label="needs you"; state_role=RD; return 0 ;;
+        busy|idle) ;;
+        *) return 0 ;;
+    esac
+    [ ! -L "$STATE_DIR" ] && [ -d "$STATE_DIR" ] && [ ! -L "$rec" ] && [ -f "$rec" ] || return 0
+    l=""; IFS= read -r -n 512 l < "$rec" 2>/dev/null
+    case "$l" in 'V1 '*' '*) ;; *) return 0 ;; esac
+    l=${l#V1 }; ep=${l%% *}; l=${l#* }
+    case "$ep" in ''|*[!0-9]*) return 0 ;; esac
+    [ "${#ep}" -le 12 ] || return 0                      # keeps the arithmetic below in range
+    case "$ttl" in ''|*[!0-9]*) ttl=90 ;; esac
+    [ $(( now - ep )) -le "$ttl" ] && [ "$ep" -le $(( now + 5 )) ] || return 0
+    tag=${l%%$'\t'*}
+    case "$l" in *$'\t'*) d=${l#*$'\t'} ;; esac
+    case "$s/$tag" in
+        busy/RUN)          state_label="running" ;;
+        busy/WAIT-AGENT|idle/WAIT-AGENT) state_label="wait agent" ;;
+        busy/WAIT-TOOL)    state_label="wait cmd" ;;
+        busy/BG)           state_label="bg" ;;
+        busy/STALL\?)      state_label="stall?"; state_role=YL ;;
+        *) return 0 ;;
+    esac
+    [ -n "$state_role" ] || state_role=DM
+    [ "$state_label" = running ] && return 0             # the table shows no detail for running
+    d=${d//[^ -~]/}                                      # printable ASCII only (LC_ALL=C: a byte range)
+    state_detail=${d:0:24}
 }
 
 tokens_update() {   # $1=transcript_path $2=sid $3=now — detached worker: gate on size/mtime, recompute + rewrite this sid's line

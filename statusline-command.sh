@@ -30,6 +30,14 @@ PATH_CLICK=true    # make the path segment cmd+clickable WITHOUT changing what i
                    # instead, and this knob only publishes what it needs: this pane's working directory, written to
                    # ~/.claude/sl-cwd/<claude pid> by a detached job that never blocks a frame. The iTerm2 half is a one-off Smart
                    # Selection rule whose action runs scripts/open-pane-dir.sh (see README "Clickable path"). false = publish nothing.
+SESSION_STATE=true # session-state segment at the end of the right half: needs you / running / wait agent / wait cmd / bg / stall?
+                   # (see read_state in lib/collect.sh for the decision table). false = no job, no reads, the frame is exactly
+                   # what it was before the segment existed.
+SESSION_STATE_CMD="$HOME/.claude/scripts/session-state.py"   # derivation script, run off-frame as `CMD --pid <claude pid>`;
+                   # missing or not executable = no segment (and no job). It reads Claude Code internals, so a Claude Code
+                   # update can make it print nothing: the segment then disappears rather than showing a wrong state.
+SL_STATE_TTL=90    # seconds a cached state record stays usable: above statusLine.refreshInterval (60), so a quiet pane's own
+                   # periodic frames keep it fresh, and a record whose pane stopped rendering is ignored within two refreshes.
 STYLE="tokyo-night-claude"     # color style: claude / tokyo-night / tokyo-night-claude / catppuccin / rose-pine (for dark themes; light themes always use the light palette)
 RIGHT_ALIGN=true   # right-align the git/session part to the terminal edge; falls back to a │-separated join when width is unavailable or it doesn't fit
 EDGE_PAD=4         # CC's statusline drawable area is N cols narrower than the width stty reports (overflow gets truncated to …);
@@ -91,6 +99,8 @@ start_tokens_job   # fire-and-forget: detached, gated token re-sum updates the c
 $PATH_CLICK && start_cwdmap_job "$PPID"   # fire-and-forget: publish claude-pid → cwd for the terminal-side folder opener.
                    # $PPID must be read HERE, in the main shell: it is the claude process that owns this pane's tty, and a
                    # subshell's own $PPID is not it. CC's children have no controlling terminal, so the tty cannot be read on this side.
+$SESSION_STATE && [ -x "$SESSION_STATE_CMD" ] && start_state_job "$PPID"   # fire-and-forget: derive this session's state
+                   # tag for the NEXT frame (~21 ms of python, never waited on). $PPID read here in the main shell, as above.
 reconcile_start    # cross-session rate-limit sync as a background FD job — its serialized cache read+awk+mv overlaps the git stage below
 collect_status     # git×3 + effort scan collected concurrently, blocking until the slowest job finishes
 read_theme         # the theme/width jobs are long done by now (covered by the two steps above), zero wait
@@ -101,6 +111,8 @@ read_tokens        # read this session's cached token totals and agent counts (a
 read_quota_field   # alternate-billing quota (one tiny file; returns immediately unless SL_QUOTA_MATCH is set and matches)
 read_sub_state     # this session's panel classes for the summary line (~/.claude/sl-subagents/<session_id>, written by
                    # subagent-status-line.sh): builtins only, zero forks; left empty (counted as 0) unless fresh, well-formed and non-zero
+$SESSION_STATE && [ -x "$SESSION_STATE_CMD" ] && read_state "$PPID"   # registry status + cached record → state_label /
+                   # state_detail / state_role; builtins only, zero forks; all empty = no segment
 
 load_palette
 build_left

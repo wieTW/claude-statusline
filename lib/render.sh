@@ -7,7 +7,8 @@
 #         The palette (WH MD GR…TRK) must be global so it's reachable across functions;
 #         the assembly working variables (parts parts2 _pct _ttl _dur _tok _rate_full _rate_compact _line bar display_dir git_seg…)
 #         and the per-segment handles built by build_left/build_right for degrade_layout (seg_path seg_model_full/compact seg_effort
-#         seg_thinking seg_ctx_full/compact seg_tok seg_5h_full/compact seg_7d seg_lastmsg seg_git_full/nodiff seg_worktree)
+#         seg_thinking seg_ctx_full/compact seg_tok seg_5h_full/compact seg_7d seg_lastmsg seg_git_full/nodiff seg_worktree
+#         seg_state_full/compact)
 #         are deliberately not local (this module is the terminal stage, nobody reads them afterward); external code should not depend on them
 #
 # Pure-bash string concatenation throughout, zero forks; $'..' stores the ESC byte directly, no printf fork needed.
@@ -509,7 +510,7 @@ build_left() {
 }
 
 
-# Right (the right-align anchor): git / worktree. There is no session segment: Claude Code draws the session name, which the
+# Right (the right-align anchor): git / worktree / session state. There is no session segment: Claude Code draws the session name, which the
 # session-name hook sets to "<messaging name> [<ref>] <title>", on the prompt box border, so the line shows neither the name nor
 # a reference (change drop-session-segment). session_name is still parsed and sanitized by parse_input; nothing renders it.
 build_right() {
@@ -528,6 +529,16 @@ build_right() {
         parts2+=("$seg_git_full")
     fi
     [ -n "$worktree_name" ] && { seg_worktree="${DM}[wt:${worktree_name}]${RS}"; parts2+=("$seg_worktree"); }
+    # Session state (read_state): last in the right half. Compact = the label alone (step 11), full = label + DM detail.
+    # The role is one of RD / YL / DM, set by read_state only; the label is one of our fixed ASCII strings, the detail is
+    # printable ASCII only, so vis_width counts both exactly.
+    seg_state_full=""; seg_state_compact=""
+    if [ -n "$state_label" ]; then
+        seg_state_compact="${!state_role}${state_label}${RS}"
+        seg_state_full=$seg_state_compact
+        [ -z "$state_detail" ] || seg_state_full="${seg_state_full} ${DM}${state_detail}${RS}"
+        parts2+=("$seg_state_full")
+    fi
 }
 
 
@@ -536,7 +547,7 @@ build_right() {
 # the assembled line fits the drawable width, applying each step only when the prior step still overflows (earliest sufficient step).
 # Steps map: 1 = gap→junction (done by render_line's junction tier, not here); 2 drop diffstat; 3 drop worktree; 4 ctx→compact;
 # 5 drop git branch; 6 drop last-msg; 7 drop 7d; 8 drop token (session+subagent as one unit); 9 model→compact; 10 drop model;
-# 11 and 12 no action (they truncated and dropped the session segment, which no longer exists); 13 5h→compact (keep burn, drop countdown);
+# 11 session state→label only; 12 drop session state (both find nothing when no state is shown); 13 5h→compact (keep burn, drop countdown);
 # 14 core only = path + ctx%. Shrink precedes drop for every segment that has both forms (4<later ctx drop never happens since % is core;
 # 9<10 model; 13 collapses 5h, never dropped — it stays as the core-adjacent resource). Core (path + ctx%) is never dropped.
 degrade_layout() {   # $1 = sacrifice step (2..14) → rebuild parts[] / parts2[]
@@ -556,11 +567,14 @@ degrade_layout() {   # $1 = sacrifice step (2..14) → rebuild parts[] / parts2[
     [ -n "$seg_7d" ] && [ "$step" -lt 7 ] && parts+=("$seg_7d")                 # step 7 drops the 7d quota
     [ -n "$seg_lastmsg" ] && [ "$step" -lt 6 ] && parts+=("$seg_lastmsg")       # step 6 drops the last-message time
 
-    # Right half. git: full→nodiff at step 2, dropped at step 5; worktree dropped at step 3. From step 5 on the right half is empty.
+    # Right half. git: full→nodiff at step 2, dropped at step 5; worktree dropped at step 3; session state compact at 11, dropped
+    # at 12. From step 12 on the right half is empty.
     parts2=()
     if   [ "$step" -lt 2 ] && [ -n "$seg_git_full" ]; then parts2+=("$seg_git_full")
     elif [ "$step" -lt 5 ] && [ -n "$seg_git_nodiff" ]; then parts2+=("$seg_git_nodiff"); fi
     [ -n "$seg_worktree" ] && [ "$step" -lt 3 ] && parts2+=("$seg_worktree")
+    if   [ "$step" -lt 11 ] && [ -n "$seg_state_full" ]; then parts2+=("$seg_state_full")       # step 11 drops the detail,
+    elif [ "$step" -lt 12 ] && [ -n "$seg_state_compact" ]; then parts2+=("$seg_state_compact"); fi   # step 12 the segment
 }
 
 
@@ -694,8 +708,8 @@ render_line() {
     # Fixed sacrifice order (spec "Fixed sacrifice order" / "Width-tiered rendering"): when width is measurable and the full set
     # doesn't fit even at the junction tier, walk degrade_layout in the fixed 14-step order — applying each step only when the prior
     # step still overflows — until the line fits: drop diffstat / worktree / ctx-compact / git / last-msg / 7d / token / model-compact /
-    # model-drop (steps 2..10); steps 11 and 12 find nothing (there is no session segment, so the right half is already empty from
-    # step 5 on); step 13 collapses the 5h quota to remaining% (keeping any burn alarm). Step 14 (core only) is the final guarantee
+    # model-drop (steps 2..10); step 11 cuts the session state to its label and step 12 drops it (both find nothing when no
+    # state is shown, and the right half is then empty from step 5 on); step 13 collapses the 5h quota to remaining% (keeping any burn alarm). Step 14 (core only) is the final guarantee
     # that path + ctx% survive. The loop breaks at the earliest step whose junction/roomy layout fits.
     # The full set still fits → the loop body never runs, so the roomy / junction tiers below handle the wide common case unchanged
     # (existing A/A2/B/J/K behaviours preserved). Step 1 (gap→junction) and 14 (truncate) are realised by the tiers below.

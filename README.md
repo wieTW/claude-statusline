@@ -89,6 +89,31 @@ worktree, which this frame is not in.
 | **Time** | `23H19m (3m)` | How long this session has been open (wall clock, idle included); `(3m)` = time since the main conversation last did work (subagent work does not count: it does not keep the main prompt cache warm) — its color says whether the prompt cache is still warm (see below) |
 | **Git** | `main* +68/-14` | Branch, `*` if dirty, diffstat — pinned to the right edge |
 | **Worktree** | `[wt:feature]` | The git worktree Claude Code is running in, when it is in one. The session name and its six-character reference are not repeated here: Claude Code already draws them on the prompt box border |
+| **Session state** | `wait cmd Bash 2m` | What this tab's session is doing, last on the right; absent when it is idle or the state is unknown (see below) |
+
+### Session state
+
+The last segment on the right says what this tab's session is doing, so a glance across tabs shows which one needs you.
+It comes from two sources: Claude Code's own registry status for this tab's claude process
+(`~/.claude/sessions/<pid>.json`, read every frame, only its `status` value), and a cached tag that
+`~/.claude/scripts/session-state.py --pid <pid>` derives in a detached job after each frame (`~/.claude/sl-state/<pid>`,
+used for the next frame while at most `SL_STATE_TTL` seconds old). The registry status wins:
+
+| Registry status | Cached tag | Shown |
+|-----------------|-----------|-------|
+| `waiting` | anything or none | `needs you` (red) |
+| `busy` | `RUN` | `running` |
+| `busy` | `WAIT-AGENT` | `wait agent` + detail, e.g. `wait agent 2 running` |
+| `busy` | `WAIT-TOOL` | `wait cmd` + detail, e.g. `wait cmd Bash 2m` (a long command or external wait) |
+| `busy` | `BG` | `bg` + detail (background work after the turn ended) |
+| `busy` | `STALL?` | `stall?` + detail (yellow; nothing recorded for a while) |
+| `idle` | `WAIT-AGENT` | `wait agent` + detail |
+| anything else | | nothing |
+
+The detail keeps printable ASCII only, at most 24 characters. When the line is narrow the detail goes after the model
+name (step 11), and the whole segment just before the 5h countdown collapses (step 12). No script, a script that is not
+executable, or a Claude Code update that makes the state undeterminable all mean no segment, never a wrong one.
+`SESSION_STATE=false` turns it off completely: no job, no reads, the line is exactly what it was without the feature.
 
 ### How the context % is computed
 
@@ -154,6 +179,9 @@ Five themes, picked with `STYLE` at the top of `statusline-command.sh`:
 | `CTX_BAR` | `true` | Gradient context bar; `false` for plain `ctx:42%` text |
 | `NORM_THINKING` | `true` | Thinking is the norm — warn (red `no-think`) only when it's off |
 | `PATH_CLICK` | `true` | Publish this pane's directory so cmd+click on the path can open it (see below); `false` publishes nothing |
+| `SESSION_STATE` | `true` | Session-state segment (see "Session state"); `false` = no job, no reads, no segment |
+| `SESSION_STATE_CMD` | `~/.claude/scripts/session-state.py` | Derivation script, run as `CMD --pid <claude pid>`; missing or not executable = no segment |
+| `SL_STATE_TTL` | `90` | Seconds a cached state tag stays usable (above the 60 s `refreshInterval`) |
 | `RIGHT_ALIGN` | `true` | Pin the git/session half to the terminal's right edge |
 | `RL_SYNC` | `true` | Cross-session rate-limit sync; off = each session keeps its own last reported observation |
 | `BURN_SENS` | `balanced` | Burn-alarm eagerness: `conservative` / `balanced` / `sensitive` |

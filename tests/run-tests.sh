@@ -4052,6 +4052,283 @@ fi
 rm -rf "$NSH" "$NSH.n" "$NSH.b"
 [ "$nsbad" -eq 0 ] && echo "  NOSESS base pinned; no name and no [ref] before or after naming (first frame included), [wt:feature] kept, no peer cache, hostile record inert, layout = base empty-name frame at 200..2, 0 and RIGHT_ALIGN=false OK" || fail=1
 
+echo "── ST. SESSION STATE: registry status + off-frame cache record → one label; freshness, sanitizing, colours, layout steps 11/12, off switch"
+# Every ST frame runs from stwrap.sh, whose own $$ is the frame's $PPID (the claude pid), so the registry file
+# ~/.claude/sessions/P.json and the cache record ~/.claude/sl-state/P are planted for exactly the pid the frame reads.
+# The derivation command is a fake at the knob's default path ($HOME/.claude/scripts/session-state.py) in ST's own HOMEs,
+# so no other section's frames ever find one. Its exit code, output and delay come from files in that HOME, and it appends
+# one line to st-fake.calls when it finishes, which is how a case waits for the detached job.
+stbad=0
+STH="$WORK/sthome"                 # the build under test
+STHB="$WORK/sthome.base"           # the pre-change build (off-switch comparisons)
+STREV=64f6053                      # the build before change add-session-state-segment
+STBASE_OK=no; pin_base "$STREV" "${SL_STBASE_DIR:-}" "$WORK/stbase" && STBASE_OK=yes
+[ "$STBASE_OK" = yes ] || { echo "  ★ FAIL ST-0 the pre-change build is missing (git archive $STREV failed and SL_STBASE_DIR is unset)"; stbad=1; }
+for h in "$STH" "$STHB"; do
+  mkdir -p "$h/.claude/scripts" "$h/.claude/last-msg"
+  cp "$FAKE_HOME/.claude/last-msg/sl-selftest" "$h/.claude/last-msg/"
+  cat > "$h/.claude/scripts/session-state.py" <<'FK'
+#!/bin/bash
+c="$HOME/.claude"
+[ -f "$c/st-fake.sleep" ] && sleep "$(cat "$c/st-fake.sleep")"
+[ -f "$c/st-fake.out" ] && cat "$c/st-fake.out"
+printf '%s\n' "$*" >> "$c/st-fake.calls"
+exit "$(cat "$c/st-fake.rc" 2>/dev/null || echo 1)"
+FK
+  chmod 755 "$h/.claude/scripts/session-state.py"
+done
+cat > "$WORK/stwrap.sh" <<'SW'
+#!/bin/bash
+# $1=build root $2=HOME $3=setup code (eval'd with P=$$, NOW=epoch, c=$HOME/.claude) $4=COLUMNS list $5=statusline JSON
+# $6=output prefix → $6.c<COLUMNS> (+ .err, .rc) and $6.pid. A "w" in the list waits (<=4 s) for the fake command to finish
+# once, then 0.3 s more for the job's mv. Starts clean: no registry, no record, the fake exits 1 and prints nothing.
+sl=$1; home=$2; colslist=$4; json=$5; out=$6
+c="$home/.claude"; P=$$; NOW=$(date +%s)
+rm -rf "$c/sessions" "$c/sl-state" "$c"/st-fake.* "$c/st-elsewhere"; mkdir -p "$c/sessions"
+streg() { printf '{"pid":%s,"sessionId":"5e6f","cwd":"/x","name":"macos-54","status":"%s"}\n' "$P" "$1" > "$c/sessions/$P.json"; }
+strec() { ( umask 077; mkdir -p "$c/sl-state"; printf 'V1 %s %s\t%s\n' "$1" "$2" "$3" > "$c/sl-state/$P" ); }   # epoch tag detail
+stfake() { printf '%s\n' "$1" > "$c/st-fake.rc"; [ -z "$2" ] || printf '%b' "$2" > "$c/st-fake.out"; [ -z "${3:-}" ] || printf '%s\n' "$3" > "$c/st-fake.sleep"; }
+eval "$3"
+printf '%s\n' "$P" > "$out.pid"; rm -f "$out.t1"
+for col in $colslist; do
+    if [ "$col" = w ]; then
+        n=0; while [ "$n" -lt 40 ] && [ ! -s "$c/st-fake.calls" ]; do sleep 0.1; n=$((n+1)); done; sleep 0.3; continue
+    fi
+    printf '%s' "$json" | env COLUMNS="$col" HOME="$home" bash "$sl/statusline-command.sh" > "$out.c$col" 2> "$out.c$col.err"
+    printf '%s\n' "$?" > "$out.c$col.rc"
+    [ -e "$out.t1" ] || perl -MTime::HiRes=time -e 'printf "%d", time*1000' > "$out.t1"
+done
+SW
+stwrap() { bash "$WORK/stwrap.sh" "$@"; }
+stjobwait() {  # $1=HOME → wait (<=4 s) until the fake finished once, then let the job's mv/reap land
+  local n=0; while [ "$n" -lt 40 ] && [ ! -s "$1/.claude/st-fake.calls" ]; do sleep 0.1; n=$((n+1)); done
+  sleep 0.3
+}
+# Hermetic repositories: "repo" with a tracked change rendering "main* +12/-3", "clean" rendering "main", "notes" outside git.
+STREPO="$WORK/st/repo"; STCLEAN="$WORK/st/clean"; STNOTES="$WORK/st/notes"; mkdir -p "$STREPO" "$STCLEAN" "$STNOTES"
+for r in "$STREPO" "$STCLEAN"; do
+  git -C "$r" init -q >/dev/null 2>&1; git -C "$r" symbolic-ref HEAD refs/heads/main
+  seq 1 20 > "$r/list.txt"; git -C "$r" add list.txt
+  git -C "$r" -c user.name=sl-test -c user.email=sl-test@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+    commit -q --no-verify -m base >/dev/null 2>&1
+done
+{ seq 4 20; seq 101 112; } > "$STREPO/list.txt"
+stjson() {  # $1=cwd $2=session_name $3=worktree ("" = none) $4=with a 5h quota (y/n) → frame JSON
+  jq -cn --arg cwd "$1" --arg sn "$2" --arg wt "$3" --arg q "$4" '
+    { workspace:{current_dir:$cwd, project_dir:$cwd}, model:{display_name:"Opus 4.8 (1M context)"},
+      context_window:{used_percentage:6}, session_id:"st-selftest", session_name:$sn }
+    + (if $wt == "" then {} else {worktree:{name:$wt}} end)
+    + (if $q == "y" then {rate_limits:{five_hour:{used_percentage:40, resets_at:(now+9000|floor)}}} else {} end)'
+}
+STJ=$(stjson "$STREPO" "" "" n)
+STJQ=$(stjson "$STREPO" "claude-76 [7921c3] Subagents" feature y)
+STHOOK="claude-76 [7921c3] Subagents"
+# Expected palette roles, from the renderer itself (same theme fallback and STYLE as the frames).
+stpal() { ( _theme=dark; STYLE=$(sed -n 's/^STYLE="\([^"]*\)".*/\1/p' "$SL/statusline-command.sh"); . "$SL/lib/render.sh"; load_palette; printf '%s' "${!1}" ); }
+STRD=$(stpal RD); STYL=$(stpal YL); STDM=$(stpal DM); STRS=$'\033[0m'
+sttail() {  # $1=label $2=frame file $3=expected plain tail ("" = no state label on the line)
+  local o; o=$(nocol < "$2")
+  if [ -z "$3" ]; then
+    case "$o" in *"needs you"*|*running*|*"wait agent"*|*"wait cmd"*|*" bg"*|*"stall?"*|*HACKED*|*IDLE*|*UNKNOWN*)
+      echo "  ★ FAIL $1 a state label is on the line: [$o]"; stbad=1 ;; esac
+  else
+    case "$o" in *"$3") ;; *) echo "  ★ FAIL $1 the line does not end with [$3]: [$o]"; stbad=1 ;; esac
+  fi
+  [ ! -s "$2.err" ] || { echo "  ★ FAIL $1 stderr [$(cat "$2.err")]"; stbad=1; }
+  [ "$(grep -c '' "$2")" = 1 ] || { echo "  ★ FAIL $1 not one line"; stbad=1; }
+}
+
+# ST-1 decision table ("Session-state tag and label" example rows plus the remaining rows). The fake exits 1, so the frame
+# reads the planted record and the job leaves it as it is.
+st1() {  # $1=label $2=setup $3=expected tail
+  stwrap "$SL" "$STH" "$2" 200 "$STJ" "$WORK/st1"; sttail "ST-1 $1" "$WORK/st1.c200" "$3"
+}
+st1 "waiting, no record"            'streg waiting'                                           "  main* +12/-3 │ needs you"
+st1 "waiting, record RUN"           'streg waiting; strec "$NOW" RUN ""'                      "  main* +12/-3 │ needs you"
+st1 "busy RUN fresh"                'streg busy; strec "$NOW" RUN ""'                         "  main* +12/-3 │ running"
+st1 "busy RUN 300 s old"            'streg busy; strec "$((NOW-300))" RUN ""'                 ""
+st1 "busy RUN 95 s old"             'streg busy; strec "$((NOW-95))" RUN ""'                  ""
+st1 "busy RUN 85 s old"             'streg busy; strec "$((NOW-85))" RUN ""'                  "  main* +12/-3 │ running"
+st1 "busy IDLE fresh"               'streg busy; strec "$NOW" IDLE ""'                        ""
+st1 "busy UNKNOWN fresh"            'streg busy; strec "$NOW" UNKNOWN shell'                  ""
+st1 "busy NEEDS-YOU fresh"          'streg busy; strec "$NOW" NEEDS-YOU "input needed"'       ""
+st1 "busy WAIT-TOOL Bash 2m"        'streg busy; strec "$NOW" WAIT-TOOL "Bash 2m"'            "  main* +12/-3 │ wait cmd Bash 2m"
+st1 "busy WAIT-AGENT"               'streg busy; strec "$NOW" WAIT-AGENT "1 running"'         "  main* +12/-3 │ wait agent 1 running"
+st1 "busy BG"                       'streg busy; strec "$NOW" BG "3m"'                        "  main* +12/-3 │ bg 3m"
+st1 "busy STALL?"                   'streg busy; strec "$NOW" "STALL?" "6m"'                  "  main* +12/-3 │ stall? 6m"
+st1 "busy RUN with a detail"        'streg busy; strec "$NOW" RUN "ignored"'                  "  main* +12/-3 │ running"
+st1 "idle WAIT-AGENT 2 running"     'streg idle; strec "$NOW" WAIT-AGENT "2 running"'         "  main* +12/-3 │ wait agent 2 running"
+st1 "idle RUN fresh"                'streg idle; strec "$NOW" RUN ""'                         ""
+st1 "idle WAIT-TOOL fresh"          'streg idle; strec "$NOW" WAIT-TOOL "Bash 2m"'            ""
+st1 "shell RUN fresh"               'streg shell; strec "$NOW" RUN ""'                        ""
+st1 "registry missing, RUN fresh"   'strec "$NOW" RUN ""'                                     ""
+st1 "busy HACKED (unknown tag)"     'streg busy; strec "$NOW" HACKED "x"'                     ""
+st1 "busy, record not V1"           'streg busy; mkdir -p "$c/sl-state"; printf "V2 %s RUN\t\n" "$NOW" > "$c/sl-state/$P"'  ""
+st1 "busy, epoch not numeric"       'streg busy; strec "12a4" RUN ""'                         ""
+# ST-2 colours: needs you in RD, stall? in YL, other labels and every detail in DM, each ending with RS.
+stwrap "$SL" "$STH" 'streg waiting' 200 "$STJ" "$WORK/st2"
+grep -qF "${STRD}needs you${STRS}" "$WORK/st2.c200" || { echo "  ★ FAIL ST-2 needs you is not \${RD}needs you\${RS}"; stbad=1; }
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" "STALL?" "6m"' 200 "$STJ" "$WORK/st2"
+grep -qF "${STYL}stall?${STRS} ${STDM}6m${STRS}" "$WORK/st2.c200" || { echo "  ★ FAIL ST-2 stall? is not YL with a DM detail"; stbad=1; }
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" WAIT-TOOL "Bash 2m"' 200 "$STJ" "$WORK/st2"
+grep -qF "${STDM}wait cmd${STRS} ${STDM}Bash 2m${STRS}" "$WORK/st2.c200" || { echo "  ★ FAIL ST-2 wait cmd is not DM with a DM detail"; stbad=1; }
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" RUN ""' 200 "$STJ" "$WORK/st2"
+grep -qF "${STDM}running${STRS}" "$WORK/st2.c200" || { echo "  ★ FAIL ST-2 running is not DM"; stbad=1; }
+# ST-3 sanitizing: ESC, a C1 byte and 300 more characters in the detail → only printable ASCII, at most 24 of them, no ESC but ours.
+export STHOST=$'\033[31mX\302\233Y'"$(printf 'Z%.0s' $(seq 1 300))"
+st3want="[31mXY$(printf 'Z%.0s' $(seq 1 18))"
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" WAIT-TOOL "$STHOST"' "200 0" "$STJ" "$WORK/st3"
+for f in "$WORK/st3.c200" "$WORK/st3.c0"; do
+  o=$(nocol < "$f")
+  case "$o" in *"wait cmd $st3want") ;; *) echo "  ★ FAIL ST-3 ${f##*/} detail not the first 24 printable ASCII characters: [$o]"; stbad=1 ;; esac
+  LC_ALL=C grep -q $'\302\233' "$f" && { echo "  ★ FAIL ST-3 ${f##*/} a C1 byte reached the line"; stbad=1; }
+  perl -ne 's/\x1b\[[0-9;]*m//g; exit 1 if /\x1b/' "$f" || { echo "  ★ FAIL ST-3 ${f##*/} an ESC other than the renderer's SGR"; stbad=1; }
+  grep -qF $'\033[31m' "$f" && { echo "  ★ FAIL ST-3 ${f##*/} the planted ESC[31m reached the line"; stbad=1; }
+done
+unset STHOST
+# ST-4 hostile registry: a multi-kilobyte messagingSocketPath with escapes before "status":"busy", and a quoted status in a
+# later string → byte-identical to a registry holding only the status.
+export STHREG='{"pid":1,"messagingSocketPath":"/tmp/'$'\033''[1m'$'\302\233'"$(printf 'A%.0s' $(seq 1 5000))"'.sock","name":"\u001b[31mevil","status":"busy","x":"\"status\":\"waiting\""}'
+stwrap "$SL" "$STH" 'printf "%s\n" "$STHREG" > "$c/sessions/$P.json"; strec "$NOW" RUN ""' "200 60 0" "$STJ" "$WORK/st4h"
+stwrap "$SL" "$STH" 'printf "{\"status\":\"busy\"}\n" > "$c/sessions/$P.json"; strec "$NOW" RUN ""' "200 60 0" "$STJ" "$WORK/st4p"
+unset STHREG
+for col in 200 60 0; do
+  cmp -s "$WORK/st4h.c$col" "$WORK/st4p.c$col" || { echo "  ★ FAIL ST-4 C=$col hostile registry frame differs from the status-only frame: [$(nocol < "$WORK/st4h.c$col")] vs [$(nocol < "$WORK/st4p.c$col")]"; stbad=1; }
+done
+sttail "ST-4 hostile registry still reads busy" "$WORK/st4h.c200" "  main* +12/-3 │ running"
+# ST-5 right half ("No session segment"): the state follows git and worktree, no name, no [ref], nothing after the label.
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" RUN ""' 200 "$(stjson "$STCLEAN" "$STHOOK" feature n)" "$WORK/st5"
+sttail "ST-5 main │ [wt:feature] │ running" "$WORK/st5.c200" "  main │ [wt:feature] │ running"
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" WAIT-TOOL "Bash 2m"' 200 "$(stjson "$STREPO" "$STHOOK" "" n)" "$WORK/st5"
+sttail "ST-5 diffstat then wait cmd Bash 2m" "$WORK/st5.c200" "  main* +12/-3 │ wait cmd Bash 2m"
+case "$(nocol < "$WORK/st5.c200")" in *7921c3*|*claude-76*|*Subagents*) echo "  ★ FAIL ST-5 the session name or reference is on the line"; stbad=1 ;; esac
+# ST-6 layout swept 200..20 with a 5h quota: step 11 compacts after the model is gone (10), the state outlives git (5),
+# step 12 drops it while the 5h countdown is still there (13), git never outlives the state, and nothing is … -cut.
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" WAIT-TOOL "Bash 2m"' "$(seq 200 -1 20 | tr '\n' ' ')" "$STJQ" "$WORK/st6"
+st6full=no; st6compact=no; st6alone=no; st6gone=no
+for col in $(seq 200 -1 20); do
+  o=$(nocol < "$WORK/st6.c$col")
+  [ "$(vw < "$WORK/st6.c$col")" -le $(( col - EDGE_PAD )) ] || { echo "  ★ FAIL ST-6 C=$col wider than the drawable width"; stbad=1; }
+  case "$o" in *"…"*) echo "  ★ FAIL ST-6 C=$col something was … -truncated: [$o]"; stbad=1 ;; esac
+  case "$o" in
+    *"wait cmd Bash 2m") st6full=yes ;;
+    *"wait cmd")  st6compact=yes
+                  case "$o" in *Opus*) echo "  ★ FAIL ST-6 C=$col the detail went before the model name (step 11 before 10): [$o]"; stbad=1 ;; esac ;;
+    *"wait cmd"*) echo "  ★ FAIL ST-6 C=$col the state is not the last segment: [$o]"; stbad=1 ;;
+    *) case "$o" in *main*) echo "  ★ FAIL ST-6 C=$col git kept after the state was dropped: [$o]"; stbad=1 ;; esac
+       case "$o" in *"2H"*) st6gone=yes ;; esac ;;
+  esac
+  case "$o" in *"wait cmd"*) case "$o" in *main*) ;; *) st6alone=yes ;; esac ;; esac
+done
+[ "$st6full" = yes ]    || { echo "  ★ FAIL ST-6 no width shows the full form 'wait cmd Bash 2m'"; stbad=1; }
+[ "$st6compact" = yes ] || { echo "  ★ FAIL ST-6 no width shows the compact form 'wait cmd' (step 11)"; stbad=1; }
+[ "$st6alone" = yes ]   || { echo "  ★ FAIL ST-6 no width shows the state without the git segment (state outlives git)"; stbad=1; }
+[ "$st6gone" = yes ]    || { echo "  ★ FAIL ST-6 no width drops the state (step 12) while the 5h countdown is still there (step 13)"; stbad=1; }
+# ST-7 fallback join: RIGHT_ALIGN=false, and no usable width (COLUMNS=0): left │ git │ worktree │ state, nothing after it.
+rm -rf "$WORK/stna"; mkdir -p "$WORK/stna/lib"; cp "$SL"/lib/*.sh "$WORK/stna/lib/"
+sed 's/^RIGHT_ALIGN=true/RIGHT_ALIGN=false/' "$SL/statusline-command.sh" > "$WORK/stna/statusline-command.sh"
+stwrap "$WORK/stna" "$STH" 'streg busy; strec "$NOW" RUN ""' 200 "$(stjson "$STCLEAN" "" feature n)" "$WORK/st7"
+case "$(nocol < "$WORK/st7.c200")" in "clean │ "*" │ main │ [wt:feature] │ running") ;; *) echo "  ★ FAIL ST-7 RIGHT_ALIGN=false join: [$(nocol < "$WORK/st7.c200")]"; stbad=1 ;; esac
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" RUN ""' 0 "$(stjson "$STCLEAN" "" feature n)" "$WORK/st7"
+case "$(nocol < "$WORK/st7.c0")" in "clean │ "*" │ main │ [wt:feature] │ running") ;; *) echo "  ★ FAIL ST-7 COLUMNS=0 join: [$(nocol < "$WORK/st7.c0")]"; stbad=1 ;; esac
+# ST-8 writer: the job runs the command with --pid P and writes "V1 <epoch> TAG\tdetail" (name dropped), dir 700 / record 600,
+# no temp file left; the frame does not wait for a 2-second command; the next frame of the same pid reads the record.
+st8t0=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')
+stwrap "$SL" "$STH" 'streg busy; stfake 0 "WAIT-TOOL\tBash 2m\tmy name\n" 2' "200 w" "$STJ" "$WORK/st8"
+st8ms=$(( $(cat "$WORK/st8.t1") - st8t0 ))
+[ "$st8ms" -lt 1500 ] || { echo "  ★ FAIL ST-8 the frame waited for the 2 s command (${st8ms} ms)"; stbad=1; }
+sttail "ST-8 first frame (no record yet)" "$WORK/st8.c200" ""
+stjobwait "$STH"
+st8p=$(cat "$WORK/st8.pid")
+[ "$(cat "$STH/.claude/st-fake.calls" 2>/dev/null)" = "--pid $st8p" ] || { echo "  ★ FAIL ST-8 command not called as --pid $st8p: [$(cat "$STH/.claude/st-fake.calls" 2>/dev/null)]"; stbad=1; }
+st8rec=$(cat "$STH/.claude/sl-state/$st8p" 2>/dev/null)
+case "$st8rec" in "V1 "[0-9]*" WAIT-TOOL"$'\t'"Bash 2m") ;; *) echo "  ★ FAIL ST-8 record [$st8rec]"; stbad=1 ;; esac
+[ "$(stat -f '%Lp' "$STH/.claude/sl-state" 2>/dev/null)" = 700 ] || { echo "  ★ FAIL ST-8 sl-state mode $(stat -f '%Lp' "$STH/.claude/sl-state" 2>/dev/null) != 700"; stbad=1; }
+[ "$(stat -f '%Lp' "$STH/.claude/sl-state/$st8p" 2>/dev/null)" = 600 ] || { echo "  ★ FAIL ST-8 record mode != 600"; stbad=1; }
+[ -z "$(ls -A "$STH/.claude/sl-state" 2>/dev/null | grep -v '^[0-9][0-9]*$')" ] || { echo "  ★ FAIL ST-8 a temp file was left: [$(ls -A "$STH/.claude/sl-state" | tr '\n' ' ')]"; stbad=1; }
+stwrap "$SL" "$STH" 'streg busy; stfake 0 "WAIT-TOOL\tBash 2m\tmy name\n"' "200 w 201" "$STJ" "$WORK/st8b"
+sttail "ST-8 next frame reads the job's record" "$WORK/st8b.c201" "  main* +12/-3 │ wait cmd Bash 2m"
+# ST-9 (1.6 a) a failing or silent command, or one printing an unknown tag, leaves the previous record byte-identical (its
+# detail "keep" differs from anything the fake prints, so a rewrite in the same second is still visible).
+for st9 in "1|" "0|" "3|RUN\t\tx\n" "0|HACKED\tx\ty\n"; do
+  export ST9RC=${st9%%|*} ST9OUT=${st9#*|}
+  stwrap "$SL" "$STH" 'streg busy; strec "$NOW" RUN "keep"; stfake "$ST9RC" "$ST9OUT"; cp "$c/sl-state/$P" "$c/st-fake.before"' "200 w" "$STJ" "$WORK/st9"
+  stjobwait "$STH"
+  st9p=$(cat "$WORK/st9.pid")
+  cmp -s "$STH/.claude/st-fake.before" "$STH/.claude/sl-state/$st9p" || { echo "  ★ FAIL ST-9 rc=$ST9RC out=[$ST9OUT] changed the previous record"; stbad=1; }
+  sttail "ST-9 rc=$ST9RC frame reads the previous record" "$WORK/st9.c200" "  main* +12/-3 │ running"
+done
+unset ST9RC ST9OUT
+# ST-10 (1.6 b) reaping by pid: a free pid's record goes, pid 1 (root's launchd) and a non-pid file stay, P is rewritten.
+export STDEAD=$(( 99000 + RANDOM % 900 )); while ps -p "$STDEAD" >/dev/null 2>&1; do STDEAD=$((STDEAD+1)); done
+stwrap "$SL" "$STH" 'streg busy; strec 1 RUN ""; stfake 0 "BG\t4m\tn\n"; for f in "$STDEAD" 1 notes.txt; do printf "V1 1 RUN\t\n" > "$c/sl-state/$f"; done' "200 w" "$STJ" "$WORK/st10"
+stjobwait "$STH"
+st10p=$(cat "$WORK/st10.pid")
+[ -e "$STH/.claude/sl-state/$STDEAD" ] && { echo "  ★ FAIL ST-10 the gone pid's record was not reaped"; stbad=1; }
+[ -e "$STH/.claude/sl-state/1" ] || { echo "  ★ FAIL ST-10 pid 1's record was reaped"; stbad=1; }
+[ -e "$STH/.claude/sl-state/notes.txt" ] || { echo "  ★ FAIL ST-10 a non-pid file was removed"; stbad=1; }
+case "$(cat "$STH/.claude/sl-state/$st10p" 2>/dev/null)" in "V1 "[0-9]*" BG"$'\t'"4m") ;; *) echo "  ★ FAIL ST-10 P's record was not rewritten: [$(cat "$STH/.claude/sl-state/$st10p" 2>/dev/null)]"; stbad=1 ;; esac
+unset STDEAD
+# ST-11 (1.6 c) a symlinked record, or a symlinked sl-state directory, is ignored; control: the same record as a regular file.
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" RUN ""; mv "$c/sl-state/$P" "$c/st-elsewhere"; ln -s "$c/st-elsewhere" "$c/sl-state/$P"' 200 "$STJ" "$WORK/st11"
+sttail "ST-11 symlinked record" "$WORK/st11.c200" ""
+stwrap "$SL" "$STH" 'streg busy; mkdir -p "$c/st-elsewhere"; printf "V1 %s RUN\t\n" "$NOW" > "$c/st-elsewhere/$P"; ln -s "$c/st-elsewhere" "$c/sl-state"' 200 "$STJ" "$WORK/st11"
+sttail "ST-11 symlinked sl-state directory" "$WORK/st11.c200" ""
+stwrap "$SL" "$STH" 'streg busy; strec "$NOW" RUN ""' 200 "$STJ" "$WORK/st11"
+sttail "ST-11 control: regular record" "$WORK/st11.c200" "  main* +12/-3 │ running"
+# ST-12 (1.6 d) the registry is a symlink, or a directory: treated as missing. Control: the same content as a regular file.
+stwrap "$SL" "$STH" 'streg waiting; mv "$c/sessions/$P.json" "$c/st-elsewhere"; ln -s "$c/st-elsewhere" "$c/sessions/$P.json"; strec "$NOW" RUN ""' 200 "$STJ" "$WORK/st12"
+sttail "ST-12 symlinked registry" "$WORK/st12.c200" ""
+stwrap "$SL" "$STH" 'mkdir -p "$c/sessions/$P.json"; strec "$NOW" RUN ""' 200 "$STJ" "$WORK/st12"
+sttail "ST-12 registry is a directory" "$WORK/st12.c200" ""
+stwrap "$SL" "$STH" 'streg waiting; strec "$NOW" RUN ""' 200 "$STJ" "$WORK/st12"
+sttail "ST-12 control: regular registry" "$WORK/st12.c200" "  main* +12/-3 │ needs you"
+# ST-13 (1.6 e) an epoch more than 5 s ahead is not fresh (planted 7 s ahead, so a clock tick before the frame cannot bring it
+# within 5 s); 4 s ahead is fresh.
+stwrap "$SL" "$STH" 'streg busy; strec "$((NOW+7))" RUN ""' 200 "$STJ" "$WORK/st13"
+sttail "ST-13 epoch now+7" "$WORK/st13.c200" ""
+stwrap "$SL" "$STH" 'streg busy; strec "$((NOW+4))" RUN ""' 200 "$STJ" "$WORK/st13"
+sttail "ST-13 control: epoch now+4" "$WORK/st13.c200" "  main* +12/-3 │ running"
+# ST-14 (1.6 f) adaptive-layout example "no git, no worktree": right half empty, left half alone. Control: registry waiting.
+stwrap "$SL" "$STH" 'streg idle' 140 "$(stjson "$STNOTES" "$STHOOK" "" n)" "$WORK/st14"
+case "$(nocol < "$WORK/st14.c140")" in "notes │ "*" 6%") ;; *) echo "  ★ FAIL ST-14 not the left half alone: [$(nocol < "$WORK/st14.c140")]"; stbad=1 ;; esac
+case "$(nocol < "$WORK/st14.c140")" in *7921c3*) echo "  ★ FAIL ST-14 [7921c3] on the line"; stbad=1 ;; esac
+stwrap "$SL" "$STH" 'streg waiting' 140 "$(stjson "$STNOTES" "$STHOOK" "" n)" "$WORK/st14"
+sttail "ST-14 control: registry waiting" "$WORK/st14.c140" "  needs you"
+# ST-15 off switch and a non-executable command: no job is started and every frame equals the pre-change build's frame, with a
+# registry "waiting" and a fresh record planted (a build that ignored the switch would show a label).
+rm -rf "$WORK/stoff"; mkdir -p "$WORK/stoff/lib"; cp "$SL"/lib/*.sh "$WORK/stoff/lib/"
+sed 's/^SESSION_STATE=true/SESSION_STATE=false/' "$SL/statusline-command.sh" > "$WORK/stoff/statusline-command.sh"
+grep -q '^SESSION_STATE=false' "$WORK/stoff/statusline-command.sh" || { echo "  ★ FAIL ST-15 the SESSION_STATE=false variant was not made"; stbad=1; }
+STCOLS="200 160 140 120 100 90 80 70 60 50 44 40 30 20 12 2 0"
+st15() {  # $1=label $2=build root under test
+  local fx n=0 bad="" pn pb col
+  for fx in J JCJK JNOGIT JLONG JXLONG JZ STJQ; do
+    stwrap "$2" "$STH" 'streg waiting; strec "$NOW" RUN ""; stfake 0 "RUN\t\tx\n"' "$STCOLS" "${!fx}" "$WORK/st15n.$fx" & pn=$!
+    stwrap "$WORK/stbase" "$STHB" 'streg waiting; strec "$NOW" RUN ""; stfake 0 "RUN\t\tx\n"' "$STCOLS" "${!fx}" "$WORK/st15b.$fx" & pb=$!
+    wait "$pn" "$pb"
+    # A mismatch is rendered once more as a pair, back to back: the fixtures carry countdowns computed when the JSON was
+    # built, so two builds rendering one frame across a minute boundary can differ without either being wrong.
+    for col in $STCOLS; do
+      cmp -s "$WORK/st15n.$fx.c$col" "$WORK/st15b.$fx.c$col" && continue
+      stwrap "$2" "$STH" 'streg waiting; strec "$NOW" RUN ""; stfake 0 "RUN\t\tx\n"' "$col" "${!fx}" "$WORK/st15n.$fx" & pn=$!
+      stwrap "$WORK/stbase" "$STHB" 'streg waiting; strec "$NOW" RUN ""; stfake 0 "RUN\t\tx\n"' "$col" "${!fx}" "$WORK/st15b.$fx" & pb=$!
+      wait "$pn" "$pb"
+      cmp -s "$WORK/st15n.$fx.c$col" "$WORK/st15b.$fx.c$col" || { bad="$bad $fx@$col"; n=$((n+1)); }
+    done
+  done
+  [ "$n" -eq 0 ] || { echo "  ★ FAIL ST-15 [$1] $n frame(s) differ from the pre-change build:$bad"; stbad=1; }
+  sleep 0.5
+  [ -e "$STH/.claude/st-fake.calls" ] && { echo "  ★ FAIL ST-15 [$1] the state job was started"; stbad=1; }
+}
+if [ "$STBASE_OK" = yes ]; then
+  st15 "SESSION_STATE=false" "$WORK/stoff"
+  chmod 644 "$STH/.claude/scripts/session-state.py"
+  st15 "command not executable" "$SL"
+  chmod 755 "$STH/.claude/scripts/session-state.py"
+fi
+[ "$stbad" -eq 0 ] && echo "  ST decision table, freshness, sanitizing, colours, right half, steps 11/12, fallback join, writer (700/600, no wait, keep on failure, reap by pid), links, future epoch, no-git, off switch = pre-change build OK" || fail=1
+
 echo "── EFF. EFFORT MODE: ultracode from attachment records, /effort output and the claude argv fallback; latest event wins; quoted text never counts"
 effbad=0
 EFFD="$WORK/eff"
