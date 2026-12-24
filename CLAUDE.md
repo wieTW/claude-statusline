@@ -96,7 +96,7 @@ streaming snapshots + recompute of an old-formula line, `CNT` = agents_top and
 agents_gone per file layout, `RU`/`RU2` = reused rules and the agreement with `tests/reuse-oracle.py` on
 `tests/fixtures/reuse-bc3d1f98.jsonl`,
 `CTX` = budget-aware context meter + 200k cliff, `Y` = burn projection, `CLK` = path-click publish + opener,
-`EFF` = effort mode (`ultra` detection), `Z`/`Z1`–`Z5` = adaptive-layout 14-step degrade,
+`EFF` = effort mode (`ultra` detection), `GITB` = which git the status jobs run, `Z`/`Z1`–`Z5` = adaptive-layout 14-step degrade,
 `SA1`–`SA9` = subagent rows + the state file, `SUB1`–`SUB8` = summary line (content, absence, tiers, session line
 unchanged, freshness, cost incl. the recompute's processes, the resumable/gone derivation, the boundary against the base
 build pinned at `SUBBASE_REV` or `SL_BASE_DIR`), `NOSESS` = no session segment (against the base build pinned at
@@ -172,6 +172,24 @@ opened through **process substitution onto a dedicated file descriptor** (`exec 
 A `read <&3` blocks until that job hits EOF — **the read IS the sync point**, no `wait` /
 temp files. Jobs are independent, so wall-clock ≈ the single slowest job (~20ms), not the
 sum. Adding a new collected field = add a job + its FD read, keeping read order aligned.
+
+### Which git the status jobs run (`resolve_git`)
+
+On macOS `/usr/bin/git` is a stub that asks xcrun where the real git is on every call. Measured 2026-12-25 with git
+2.50.1: 9.3 ms per call through the stub, 2.8 ms for the binary it resolves to, and 72 ms through the stub under a HOME
+it has not seen before, which is every `scripts/sandbox-run.sh` run (so whole-frame times taken through the sandbox
+before this change carry about 70 ms that a live frame never pays; differences between two arms are unaffected).
+`resolve_git` (lib/collect.sh, called in `collect_all`) therefore asks the shell which file a bare `git` would run
+(`type -P git`, so `~` segments, empty segments and the rest of PATH lookup follow the shell's own rules), and when that
+file is `GIT_STUB` (`/usr/bin/git`) and `GIT_DIRECT` (`/var/db/xcode_select_link/usr/bin/git`, the link `xcode-select`
+maintains) is executable, the three git jobs run `GIT_DIRECT`. Every other case runs PATH's `git` as before: another git
+ahead of the stub (Homebrew, a wrapper, a test's fake), no binary behind the link, or `DEVELOPER_DIR` / `TOOLCHAINS` set
+(xcrun honours them, the link does not). xcrun also exports `SDKROOT`, `CPATH`, `LIBRARY_PATH` and `MANPATH` to the git
+it starts and the direct call does not, which only a filter or hook reading them could notice. The comparison is by file (`-ef`), so the stub reached through a link still counts. A shell function named `git`
+exported into the environment is outside that lookup: the jobs then run the direct binary. Cost: one subshell
+(0.3 ms measured), no external process, no cache file;
+the two paths are constants, not user knobs. Section `GITB` covers eleven cases with fake git programs that log every call,
+so each case checks all of the frame's git calls (branch, detached-HEAD fallback, diffstat, untracked), not just the branch.
 
 ### Effort mode (`effort_scan` / `effort_argv_flag`)
 

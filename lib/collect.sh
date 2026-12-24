@@ -211,6 +211,27 @@ effort_argv_flag() {   # $1=claude pid → "1" when its argv carries an ultracod
     if [[ $args =~ $on ]]; then printf '1\n'; else printf '\n'; fi
 }
 
+# Which git the three status jobs run. On macOS /usr/bin/git is a stub: every call first asks xcrun where the real git is
+# (measured 2026-12-25, git 2.50.1: 9.3 ms per call through the stub, 2.8 ms for the binary it resolves to; under a HOME the
+# stub has not seen before, 72 ms). So when the git PATH would run IS that stub, the jobs call the active developer
+# directory's git directly, through the link xcode-select maintains. Every other case runs PATH's git as before: another git
+# ahead of the stub on PATH (Homebrew, a wrapper), no direct binary behind the link, or DEVELOPER_DIR / TOOLCHAINS set (xcrun
+# would honour them and the link does not). One difference remains: xcrun also exports SDKROOT, CPATH, LIBRARY_PATH and
+# MANPATH to the git it starts, and the direct call does not, which only a filter or hook reading them could notice.
+# Which file a bare `git` would run is the shell's own answer (`type -P`), so ~ segments, empty segments and everything else
+# about PATH lookup are the shell's rules, not a copy of them; -ef compares files, so the stub reached through a link still
+# counts as the stub. Limit: a shell function named git exported into the environment is not part of that lookup, so the
+# jobs then run the direct binary where a bare `git` would have run the function. Cost: one subshell (0.3 ms measured), no external process, no cache file. Not user knobs;
+# section GITB rewrites both.
+GIT_STUB=/usr/bin/git
+GIT_DIRECT=/var/db/xcode_select_link/usr/bin/git
+resolve_git() {   # → GIT_BIN: "git" (PATH lookup) or $GIT_DIRECT
+    GIT_BIN=git
+    [ -z "${DEVELOPER_DIR:-}${TOOLCHAINS:-}" ] && [ -x "$GIT_DIRECT" ] || return 0
+    [ "$(type -P git 2>/dev/null)" -ef "$GIT_STUB" ] && GIT_BIN=$GIT_DIRECT
+    return 0
+}
+
 # Concurrent collection of git×3 + effort: each opens its own FD in the procsub subshell, reaped in order; always emits a fixed 4 lines
 # (fd 11 for the argv job, not 10: bash 3.2 parks the stdin saved for this function's own </dev/null redirect on fd 10)
 collect_all() {   # $1=cwd $2=transcript_path $3=effort_level $4=claude pid → branch / shortstat / untracked / effort_mode
@@ -222,10 +243,11 @@ collect_all() {   # $1=cwd $2=transcript_path $3=effort_level $4=claude pid → 
     if [ -n "$1" ]; then
         # branch: spends only 1 git process on a branch; falls back to a short sha only on detached HEAD
         # (4/5/6 no longer need </dev/null: collect_all itself is launched with </dev/null, and the child jobs inherit it)
-        exec 4< <(git --no-optional-locks -C "$1" symbolic-ref --short -q HEAD 2>/dev/null \
-                  || git --no-optional-locks -C "$1" rev-parse --short HEAD 2>/dev/null) \
-             5< <(git --no-optional-locks -C "$1" diff --shortstat HEAD 2>/dev/null) \
-             6< <(git --no-optional-locks -C "$1" ls-files --others --exclude-standard 2>/dev/null | head -1)
+        resolve_git
+        exec 4< <("$GIT_BIN" --no-optional-locks -C "$1" symbolic-ref --short -q HEAD 2>/dev/null \
+                  || "$GIT_BIN" --no-optional-locks -C "$1" rev-parse --short HEAD 2>/dev/null) \
+             5< <("$GIT_BIN" --no-optional-locks -C "$1" diff --shortstat HEAD 2>/dev/null) \
+             6< <("$GIT_BIN" --no-optional-locks -C "$1" ls-files --others --exclude-standard 2>/dev/null | head -1)
     fi
     $scan_transcript && exec 7< <(effort_scan "$2" </dev/null)
     $lookup_argv && exec 11< <(effort_argv_flag "$4" </dev/null)
