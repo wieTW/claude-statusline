@@ -4576,6 +4576,74 @@ for r in r1 r2; do
 done
 [ "$ttybad" -eq 0 ] && echo "  TTY no terminal write or title/tab/badge OSC in statusline-command.sh, subagent-status-line.sh, lib/*.sh; guard flags 4 writer spellings, passes the stty read OK" || fail=1
 
+echo "── GITB. the git jobs call the developer directory's git directly when PATH's git is the macOS xcrun stub, and only then"
+# /usr/bin/git on macOS is a stub that asks xcrun where the real git is on every call. Each case puts fake git programs on PATH
+# and in the two places lib/collect.sh names (GIT_STUB, GIT_DIRECT, rewritten in variant copies). A fake appends
+# "<its name> <subcommand>" to $gb/calls on every call, so a case checks the branch segment AND that every git call of the frame
+# went to the one expected program: the branch job, its detached-HEAD fallback, the diffstat job and the untracked job.
+# GITB1, or GITB6 for the detached-HEAD fallback, fails on a build that runs PATH's git for any of them.
+gbbad=0; gb="$WORK/gitb"
+mkdir -p "$gb/v/lib" "$gb/nodirect/lib" "$gb/det/lib" "$gb/stubbin" "$gb/directbin" "$gb/otherbin" "$gb/detbin" "$gb/cwdbin"
+gbgit() {  # $1=path $2=name $3=attached|detached: attached answers symbolic-ref with the name, detached fails it and answers rev-parse
+  cat > "$1" <<GBEOF
+#!/bin/sh
+sub=
+for a in "\$@"; do case "\$a" in symbolic-ref|rev-parse|diff|ls-files) sub=\$a ;; esac; done
+[ -z "\$sub" ] || echo "$2 \$sub" >> "$gb/calls"
+case "$3:\$sub" in
+  attached:symbolic-ref|detached:rev-parse) echo "$2" ;;
+  detached:symbolic-ref) exit 1 ;;
+esac
+exit 0
+GBEOF
+  chmod +x "$1"
+}
+gbgit "$gb/stubbin/git" via-stub attached; gbgit "$gb/directbin/git" via-direct attached; gbgit "$gb/otherbin/git" via-other attached
+gbgit "$gb/detbin/git" via-detached detached; gbgit "$gb/cwdbin/git" via-cwd attached
+gbvariant() {  # $1=variant name $2=GIT_DIRECT for it
+  cp "$SL/statusline-command.sh" "$gb/$1/"; cp "$SL/lib/render.sh" "$gb/$1/lib/"
+  sed -e "s|^GIT_STUB=.*|GIT_STUB=$gb/stubbin/git|" -e "s|^GIT_DIRECT=.*|GIT_DIRECT=$2|" "$SL/lib/collect.sh" > "$gb/$1/lib/collect.sh"
+}
+gbvariant v "$gb/directbin/git"; gbvariant nodirect "$gb/missing/git"; gbvariant det "$gb/detbin/git"
+grep -q "^GIT_STUB=$gb/stubbin/git\$" "$gb/v/lib/collect.sh" && grep -q "^GIT_DIRECT=$gb/directbin/git\$" "$gb/v/lib/collect.sh" \
+  || { echo "  ★ FAIL GITB the variant copy was not made: lib/collect.sh has no GIT_STUB / GIT_DIRECT line"; gbbad=1; }
+GBJ='{"workspace":{"current_dir":"'"$GREPO"'"},"model":{"display_name":"Opus"},"context_window":{"used_percentage":5}}'
+GBSUBS="symbolic-ref diff ls-files"
+gbcase() {  # $1=label $2=PATH prefix $3=variant $4=the git expected to answer $5=subcommands it must have received $6...=extra environment
+  local label=$1 p=$2 v=$3 want=$4 subs=$5 out others s; shift 5   # the caller's own DEVELOPER_DIR / TOOLCHAINS never leak into a case
+  : > "$gb/calls"
+  out=$(printf '%s' "$GBJ" | env -u DEVELOPER_DIR -u TOOLCHAINS "$@" PATH="$p:$PATH" COLUMNS=200 HOME="$FAKE_HOME" bash "$gb/$v/statusline-command.sh" | sed 's/\x1b\[[0-9;]*m//g')
+  case "$out" in *"$want"*) ;; *) echo "  ★ FAIL $label expected the branch [$want]: [$out]"; gbbad=1; return ;; esac
+  others=$(grep -v "^$want " "$gb/calls" | sort -u | tr '\n' ' ')
+  [ -z "$others" ] || { echo "  ★ FAIL $label another git also ran: [$others]"; gbbad=1; return; }
+  for s in $subs; do
+    grep -q "^$want $s\$" "$gb/calls" || { echo "  ★ FAIL $label no $s call reached $want: [$(sort -u "$gb/calls" | tr '\n' ' ')]"; gbbad=1; return; }
+  done
+  echo "  $label → every git call went to $want OK"
+}
+gbcase "GITB1 PATH's git is the stub" "$gb/stubbin" v via-direct "$GBSUBS"
+gbcase "GITB2 another git precedes the stub on PATH" "$gb/otherbin:$gb/stubbin" v via-other "$GBSUBS"
+gbcase "GITB3 the direct binary is missing" "$gb/stubbin" nodirect via-stub "$GBSUBS"
+gbcase "GITB4 DEVELOPER_DIR is set" "$gb/stubbin" v via-stub "$GBSUBS" DEVELOPER_DIR=/nonexistent
+gbcase "GITB5 TOOLCHAINS is set" "$gb/stubbin" v via-stub "$GBSUBS" TOOLCHAINS=x
+gbcase "GITB6 detached HEAD: the fallback runs the same git" "$gb/stubbin" det via-detached "symbolic-ref rev-parse diff ls-files"
+# An empty PATH segment is the current directory, so a git there is the one a bare `git` runs: not the stub, hence no bypass.
+# GITB8 is the same directory with no empty segment: the git in it is not on PATH and the stub still leads.
+pushd "$gb/cwdbin" >/dev/null || gbbad=1
+gbcase "GITB7 an empty PATH segment puts the current directory's git first" ":$gb/stubbin" v via-cwd "$GBSUBS"
+gbcase "GITB8 a git in the current directory that is not on PATH" "$gb/stubbin" v via-direct "$GBSUBS"
+popd >/dev/null || gbbad=1
+# The shell expands a leading ~ in a PATH segment when it looks a command up, so a git there is still the one a bare `git`
+# runs. A segment written with a trailing slash names the same directory as one without.
+mkdir -p "$FAKE_HOME/gbtilde"; gbgit "$FAKE_HOME/gbtilde/git" via-tilde attached
+gbcase "GITB9 a ~ segment holding a git precedes the stub" "~/gbtilde:$gb/stubbin" v via-tilde "$GBSUBS"
+gbcase "GITB10 the stub's directory is written with a trailing slash" "$gb/stubbin/" v via-direct "$GBSUBS"
+# The stub is recognised as a file, not as a path string: a link to it that leads PATH is still the stub. GITB11 fails on a
+# build that compares the two paths as text.
+mkdir -p "$gb/linkbin"; ln -s "$gb/stubbin/git" "$gb/linkbin/git"
+gbcase "GITB11 PATH's git is a link to the stub" "$gb/linkbin" v via-direct "$GBSUBS"
+[ "$gbbad" -eq 0 ] || fail=1
+
 echo "── G. perf: 10 frames"
 time (for _ in 1 2 3 4 5 6 7 8 9 10; do run 140 "$J" >/dev/null; done)
 
