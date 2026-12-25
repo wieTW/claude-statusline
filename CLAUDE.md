@@ -128,8 +128,8 @@ against the real `$HOME` did exactly that — the 7d segment went from "84% left
 persist any `session_id` that is not a real Claude Code UUID (8-4-4-4-12 lowercase hex), so a synthetic id
 takes the read-only path and cannot seize the authority (section `T3` reproduces the incident and asserts it).
 That is the **last** line of defence, not permission to skip the sandbox: a hand-run frame carrying a *real*
-session id still writes, and the gate says nothing about the token cache, `~/.claude/sl-cwd`, `~/.claude/sl-subagents`,
-or whatever shared state a future change adds.
+session id still writes, and the gate says nothing about the token cache, `~/.claude/sl-cwd` and `~/.claude/sl-state`
+(their records and their `.sweep` stamps), `~/.claude/sl-subagents`, or whatever shared state a future change adds.
 
 **Changes to either script, or to `lib/`, are made in a git worktree.** The user's `statusLine` and
 `subagentStatusLine` settings run the scripts straight from this checkout, so an edit here is live in every open
@@ -576,7 +576,8 @@ snapshot path; if `reused` stays 0 after a resume, check the `toolUseResult` sha
 ## Hard rules — violating these reintroduces fixed bugs
 
 - **Never render against the real `$HOME`.** `statusline-command.sh` writes cross-session state
-  (`~/.claude/sl-ratelimit-cache` and its `.seen.<session_id>` sightings, `~/.claude/sl-tokens-cache`, `~/.claude/sl-cwd`), and
+  (`~/.claude/sl-ratelimit-cache` and its `.seen.<session_id>` sightings, `~/.claude/sl-tokens-cache`, `~/.claude/sl-cwd`
+  and `~/.claude/sl-state` with the `.sweep` stamp in each), and
   `subagent-status-line.sh` writes `~/.claude/sl-subagents/<session_id>`; a frame run by hand
   becomes the freshest observation and rewrites what every live session shows. Use `scripts/sandbox-run.sh`.
 - **Never `set -e`, anywhere.** A `read` hitting EOF with no trailing newline returns
@@ -632,16 +633,30 @@ process** — and that process does own the pane's tty. Hence the split:
 - **Publisher** (`start_cwdmap_job` / `cwdmap_update` in `lib/collect.sh`): a detached job writes `cwd` to
   `~/.claude/sl-cwd/<claude pid>`. `$PPID` is read in the **main shell** and passed in, because a subshell's own `$PPID`
   is not claude. One file per pid means no lock and no read-modify-write, so concurrent panes cannot clobber each other
-  (unlike the token/rate caches, which share a file and therefore need one). Each write sweeps records whose pid is gone,
-  using one `ps -A` rather than `kill -0` — `kill -0` returns EPERM for another user's process, indistinguishable from
-  "gone", which would delete a live pane's record. Mode is 700/600: the map lists the directories of every open pane.
+  (unlike the token/rate caches, which share a file and therefore need one). Publication happens on every frame; the sweep
+  of records whose pid is gone does not (below). Mode is 700/600: the map lists the directories of every open pane.
+- **Sweep** (`sweep_records`, shared with the session-state job): at most once per 60 s (`SWEEP_EVERY`, set by the user
+  2026-12-25) per records directory across all panes, because one `ps -A` costs about 26 ms of CPU and every frame used to
+  run one per directory. It uses one listing rather than `kill -0` — `kill -0` returns EPERM for another user's process,
+  indistinguishable from "gone", which would delete a live pane's record — and a listing that fails or prints nothing
+  deletes nothing. `<dir>/.sweep` holds the epoch second of the frame whose job swept, read with builtins and written
+  before the listing, so jobs starting later skip; there is no lock, because a second sweep does no harm. Any doubt about
+  the stamp means sweep now: it counts only as a regular file (never a link) whose first line is a canonical number of up
+  to 12 digits, not later than the frame, and at most 32 bytes of it are read. It is written mode 600 through an
+  exclusively created `.sweep.<pid>` plus `mv`; a link at its name is removed first, and a directory there is left as it
+  is (no stamp, sweep every frame). A `sl-cwd` that is a link to a directory is published into and swept on every frame
+  with the stamp neither read nor written; a link that leads to no directory gets nothing. A linked `sl-state` is left
+  alone altogether.
 - **Opener** (`scripts/open-pane-dir.sh`): resolves tty → claude pid (`ps -t`) → published directory → `open`. The tty
   comes from the rule's `\(session.tty)`, or from asking iTerm2 for the frontmost session when no argument is given (the
   click focuses the pane first). Nested sessions put several claude processes on one tty, so it takes the most recently
   written record. Failures surface as a desktop notification, because a Smart Selection action's output goes nowhere.
 
 The iTerm2 half is a one-off Smart Selection rule; the regex and action are in the README. Section `CLK` covers the
-publish format, the reaping rule, the private permissions, the disable path, and the opener's guards.
+publish format, the reaping rule, the private permissions, the disable path, and the opener's guards. The sweep rules are
+`CLK-SW*` and, for `sl-state`, `ST-SW*` (`sweep_cases`, run for both directories under `/bin/bash`, with `/bin/ps`
+replaced by a logging stand-in in a copy of `lib/collect.sh`); `CLK-SW0` and `ST-16` check that a rendered frame hands
+its own time to the job.
 
 ## Config knobs
 

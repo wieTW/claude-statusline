@@ -6,7 +6,8 @@
 #         its session directory (subagents/**/agent-*.jsonl, workflows/<runId>.json; detached token recompute only),
 #         the claude process's argument list (`ps -o args=` of $PPID, effort-mode fallback only),
 #         $HOME/.claude/sl-subagents/<session_id> (subagent counts written by subagent-status-line.sh, untrusted input)
-#         $HOME/.claude/sessions/<claude pid>.json (status only) and $HOME/.claude/sl-state/<claude pid> (session state, untrusted)
+#         $HOME/.claude/sessions/<claude pid>.json (status only) and $HOME/.claude/sl-state/<claude pid> (session state, untrusted),
+#         $HOME/.claude/{sl-cwd,sl-state}/.sweep (time of the last sweep, untrusted; detached jobs only), the process list (`ps -A`)
 # WRITES: cwd project_dir model session_name used_pct worktree_name effort thinking
 #         five_h seven_d five_reset seven_reset session_id transcript_path exceeds_200k dur_ms api_ms now act_epoch
 #         git_branch git_dirty git_ins git_del effort_mode _theme term_cols
@@ -15,6 +16,7 @@
 #         quota_label quota_pct quota_sev quota_at
 #         sub_fail sub_kill sub_paus sub_run sub_idle sub_pend sub_done
 #         state_label state_detail state_role
+#         files (detached jobs only): $HOME/.claude/sl-cwd/<claude pid>, $HOME/.claude/sl-state/<claude pid>, .sweep in each
 #
 # Sync model: background jobs run via process substitution opening an FD; a read blocks until that job hits EOF, which is the
 # sync point — no wait / temp file needed. Jobs are independent and run in parallel, so wall-clock = the slowest one, not the sum.
@@ -800,23 +802,55 @@ start_tokens_job() {
 # cannot be read here — but `$PPID` of the statusline command IS the claude process, and THAT process does own the
 # pane's tty. So we key the record by claude's pid and let the opener go tty -> pid -> directory.
 # One file per pid instead of one shared file: no lock, no read-modify-write, so concurrent panes cannot clobber
-# each other (the token/rate caches need a lock precisely because they share a file). Dead pids are reaped on write.
+# each other (the token/rate caches need a lock precisely because they share a file). Dead pids are reaped by sweep_records.
 CWD_MAP_DIR="$HOME/.claude/sl-cwd"
 start_cwdmap_job() {   # $1=claude pid (the caller passes $PPID from the main shell — a subshell's $PPID is not it)
     [ -n "$cwd" ] || return 0
     case "$1" in ''|*[!0-9]*) return 0 ;; esac
-    cwdmap_update "$cwd" "$1" >/dev/null 2>&1 </dev/null &
+    cwdmap_update "$cwd" "$1" "$now" >/dev/null 2>&1 </dev/null &
 }
 
-cwdmap_update() {   # $1=cwd $2=claude pid — detached worker: publish, then reap records of panes that are gone
+cwdmap_update() {   # $1=cwd $2=claude pid $3=epoch of the frame — detached worker: publish, then sweep when due
     umask 077                                            # holds directory paths: keep it private (600/700), subshell-scoped
-    mkdir -p "$CWD_MAP_DIR" 2>/dev/null || return 0
+    mkdir -p "$CWD_MAP_DIR" 2>/dev/null || return 0      # also stops on a link that leads to no directory
     printf '%s\n' "$1" > "$CWD_MAP_DIR/$2" 2>/dev/null
-    local f p alive
-    # One ps for the whole sweep, and `ps` rather than `kill -0`: kill -0 fails with EPERM on a process this user does
-    # not own, which is indistinguishable from "gone" and would delete a live pane's record.
-    alive=" $(/bin/ps -A -o pid= 2>/dev/null | tr -s ' \n' '  ') "
-    for f in "$CWD_MAP_DIR"/*; do
+    local when=$3
+    [ ! -L "$CWD_MAP_DIR" ] || when=""                   # linked directory: no stamp through the link, sweep every frame
+    sweep_records "$CWD_MAP_DIR" "$when"
+}
+
+# Delete the records of processes that are gone, at most once per SWEEP_EVERY seconds per directory across all panes: the
+# listing costs ~26 ms of CPU and every frame of every pane used to pay it once per directory. The time of the last sweep is
+# the one line of $1/.sweep, written BEFORE the listing so that jobs starting later skip; no lock, because removing a gone
+# pid's record twice does no harm. Any doubt about the stamp means sweep now. Only called from detached jobs (umask 077).
+SWEEP_EVERY=60
+SWEEP_STAMP=.sweep
+sweep_records() {   # $1=records directory $2=epoch of the frame ("" = neither read nor write the stamp)
+    local dir=$1 now=$2 stamp last="" tmp alive f p re
+    if [ -n "$now" ]; then
+        stamp="$dir/$SWEEP_STAMP"
+        # untrusted: only a regular file is opened, at most 32 bytes of it are read (-d '' so NUL bytes cannot stretch the
+        # read), and only a canonical number reaches the arithmetic, which would otherwise evaluate it as an expression
+        [ ! -f "$stamp" ] || [ -L "$stamp" ] || IFS= read -r -n 32 -d '' last 2>/dev/null < "$stamp"
+        re=$'^[1-9][0-9]{0,11}(\n|$)'
+        if [[ $last =~ $re ]]; then
+            last=${BASH_REMATCH[0]%$'\n'}
+            [ "$last" -le "$now" ] && [ $(( now - last )) -lt "$SWEEP_EVERY" ] && return 0
+        fi
+        [ ! -L "$stamp" ] || rm -f "$stamp" 2>/dev/null   # never write through a link (mv would move INTO a linked directory)
+        tmp="$stamp.$$"
+        # nothing may stand at the temp name (not ours to touch), and mv onto a directory would move the file into it
+        if [ ! -d "$stamp" ] && [ ! -e "$tmp" ] && [ ! -L "$tmp" ]; then
+            set -C                                        # exclusive create
+            { printf '%s\n' "$now" > "$tmp" && mv -f "$tmp" "$stamp"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
+            set +C
+        fi
+    fi
+    # `ps` rather than `kill -0`: kill -0 fails with EPERM on a process this user does not own, which is indistinguishable
+    # from "gone" and would delete a live pane's record. A failed or empty listing deletes nothing.
+    alive=$(set -o pipefail; /bin/ps -A -o pid= 2>/dev/null | tr -s ' \n' '  ') || return 0
+    case $alive in *[0-9]*) alive=" $alive " ;; *) return 0 ;; esac
+    for f in "$dir"/*; do
         p=${f##*/}
         case $p in ''|*[!0-9]*) continue ;; esac          # skip the literal glob when the dir is empty, and any stray file
         case $alive in *" $p "*) ;; *) rm -f "$f" 2>/dev/null ;; esac
@@ -827,7 +861,7 @@ cwdmap_update() {   # $1=cwd $2=claude pid — detached worker: publish, then re
 # What this pane's session is doing (needs you / running / wait agent / wait cmd / bg / stall?). The derivation is an external
 # script ($SESSION_STATE_CMD --pid <claude pid> → "TAG\tdetail\tname"), ~21 ms of python, so it never runs in the frame: a
 # detached job writes its answer to ~/.claude/sl-state/<claude pid> as "V1 <epoch> TAG\tdetail" and the NEXT frame reads it.
-# Same shape as the cwd map above: one file per claude pid, no lock, temp file + mv, dead pids reaped with one ps -A.
+# Same shape as the cwd map above: one file per claude pid, no lock, temp file + mv, dead pids reaped by sweep_records.
 # The frame also reads Claude Code's own registry status (~/.claude/sessions/<claude pid>.json) and lets it override the
 # one-frame-old record, so "needs you" shows on the first frame Claude Code waits, and a stale "running" cannot outlive a turn.
 STATE_DIR="$HOME/.claude/sl-state"
@@ -838,9 +872,9 @@ start_state_job() {   # $1=claude pid (the caller passes $PPID from the main she
     state_update "$1" "$now" >/dev/null 2>&1 </dev/null &
 }
 
-state_update() {   # $1=claude pid $2=epoch — detached worker: derive, keep the old record on any failure, reap gone pids
+state_update() {   # $1=claude pid $2=epoch — detached worker: derive, keep the old record on any failure, sweep when due
     umask 077                                            # holds session states: private (600/700), subshell-scoped
-    local line tag rest detail tmp f p alive
+    local line tag rest detail tmp
     line=$("$SESSION_STATE_CMD" --pid "$1" </dev/null 2>/dev/null) && [ -n "$line" ] && {
         line=${line%%$'\n'*}                             # first line only
         tag=${line%%$'\t'*}; rest=${line#*$'\t'}
@@ -853,13 +887,7 @@ state_update() {   # $1=claude pid $2=epoch — detached worker: derive, keep th
         fi
     }
     [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ] || return 0
-    alive=" $(/bin/ps -A -o pid= 2>/dev/null | tr -s ' \n' '  ') "   # ps, not kill -0: EPERM on another user's pid looks gone
-    [ "$alive" != "  " ] || return 0                     # ps failed: reap nothing rather than everything
-    for f in "$STATE_DIR"/*; do
-        p=${f##*/}
-        case $p in ''|*[!0-9]*) continue ;; esac
-        case $alive in *" $p "*) ;; *) rm -f "$f" 2>/dev/null ;; esac
-    done
+    sweep_records "$STATE_DIR" "$2"
 }
 
 # Builtins only, zero forks. Sets state_label / state_detail / state_role ("" = no segment). Decision (spec "Session-state tag

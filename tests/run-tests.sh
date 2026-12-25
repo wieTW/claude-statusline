@@ -133,6 +133,7 @@ chk() { if "$@"; then :; else echo "  ★ FAIL"; fail=1; fi; }
 # Sweep rate limit (CLK-SW and ST-SW): the two detached workers are called directly from a copy of lib/collect.sh, so the
 # frame's time is fixed, with /bin/ps replaced by a stand-in (a PATH shim cannot see an absolute path). The stand-in logs one
 # line per listing, holding what .sweep contained at that moment; SWPS picks a failing listing.
+# The workers run under /bin/bash, the 3.2 target (its byte-by-byte read is also what makes the 32 byte limit measurable).
 SWNOW=1798150000
 SWDEAD=$(( 99000 + RANDOM % 900 )); while ps -p "$SWDEAD" >/dev/null 2>&1; do SWDEAD=$((SWDEAD+1)); done
 cat > "$WORK/sweep-ps" <<'SWPSEOF'
@@ -167,7 +168,7 @@ swsetup() {  # $1=cwd|state → fresh HOME, records directory with one record of
   printf '#!/bin/bash\n[ -f "$HOME/state.fail" ] && exit 1\nprintf "RUN\\t\\tx\\n"\n' > "$SWH/fake-state"; chmod +x "$SWH/fake-state"
 }
 swjob() {  # $1=cwd|state $2=frame epoch $3=collect.sh copy (default swlib.sh) → whatever the job prints
-  env HOME="$SWH" SWDIR="$SWDIR" SWLOG="$SWLOG" SWPID="$$" bash "$WORK/sweep.sh" "${3:-$WORK/swlib.sh}" "$1" "$2" 2>&1
+  env HOME="$SWH" SWDIR="$SWDIR" SWLOG="$SWLOG" SWPID="$$" /bin/bash "$WORK/sweep.sh" "${3:-$WORK/swlib.sh}" "$1" "$2" 2>&1
 }
 swlistings() { grep -c '' "$SWLOG"; }
 swbad() { echo "  ★ FAIL $*"; swfail=1; }
