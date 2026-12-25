@@ -819,14 +819,16 @@ printf "S %s %s - - - %s 71 %s\nW7 %s 72 %s\n" "$t21cs" $((tn-5000)) "$RT7" $((t
 run 200 "$(rsjc - - 71 "$RT7" 40000 sC21c)" >/dev/null             # baseline 40000
 run 200 "$(rsjc - - 72 "$RT7" 41000 sC21c)" >/dev/null; t21cnone uncontended
 mkdir "$T19LOCK" 2>/dev/null
-run 200 "$(rsjc - - 72 "$RT7" 41000 sC21c)" >/dev/null; t21cnone not-advanced
-run 200 "$(rsjc - - 72 "$RT7" absent sC21c)" >/dev/null; t21cnone unusable-counter
-run 200 "$(rsjc - - 72 "$RT7" 99000 raw:sl-e4probe)" >/dev/null; t21cnone refused-id
-run 200 "$(rsjc - - 72 "$RT7" 99000 raw:)" >/dev/null; t21cnone empty-id
+# The lock stands in for another writer for the six frames below. A frame steals a lock older than RL_LOCK_STALE (10 s), so on a
+# busy machine the frames near the end used to become writers; each one therefore renews the lock first.
+touch "$T19LOCK"; run 200 "$(rsjc - - 72 "$RT7" 41000 sC21c)" >/dev/null; t21cnone not-advanced
+touch "$T19LOCK"; run 200 "$(rsjc - - 72 "$RT7" absent sC21c)" >/dev/null; t21cnone unusable-counter
+touch "$T19LOCK"; run 200 "$(rsjc - - 72 "$RT7" 99000 raw:sl-e4probe)" >/dev/null; t21cnone refused-id
+touch "$T19LOCK"; run 200 "$(rsjc - - 72 "$RT7" 99000 raw:)" >/dev/null; t21cnone empty-id
 printf "S %s %s - - - %s 71 %s\n" "$(sidof sD21c)" $((tn-5000)) "$RT7" $((tn-3000)) >> "$SLC"
-run 200 "$(rsjc - - 72 "$RT7" 99000 sD21c)" >/dev/null; t21cnone no-recorded-counter
+touch "$T19LOCK"; run 200 "$(rsjc - - 72 "$RT7" 99000 sD21c)" >/dev/null; t21cnone no-recorded-counter
 printf 'keep\n' > "$WORK/t21c.target"; ln -s "$WORK/t21c.target" "$SEEN.$t21cs"
-t21cl=$(run 200 "$(rsjc - - 72 "$RT7" 99000 sC21c)" | nocol)     # advanced under contention, but the path is a link
+touch "$T19LOCK"; t21cl=$(run 200 "$(rsjc - - 72 "$RT7" 99000 sC21c)" | nocol)     # advanced under contention, but the path is a link
 rmdir "$T19LOCK" 2>/dev/null
 [ -L "$SEEN.$t21cs" ] && [ "$(cat "$WORK/t21c.target")" = keep ] || { echo "  ★ FAIL T21c a sighting was written through or over a symbolic link"; t21cbad=1; }
 case "$t21cl" in *" 28%"*) ;; *) echo "  ★ FAIL T21c the frame facing a linked sighting path did not display normally: [$t21cl]"; t21cbad=1 ;; esac
