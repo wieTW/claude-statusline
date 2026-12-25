@@ -130,6 +130,128 @@ JXLONG=$(jq -cn --arg cwd "$GREPO" --arg proj "$GREPO" --arg tp "$TP" '
 fail=0
 chk() { if "$@"; then :; else echo "  ★ FAIL"; fail=1; fi; }
 
+# Sweep rate limit (CLK-SW and ST-SW): the two detached workers are called directly from a copy of lib/collect.sh, so the
+# frame's time is fixed, with /bin/ps replaced by a stand-in (a PATH shim cannot see an absolute path). The stand-in logs one
+# line per listing, holding what .sweep contained at that moment; SWPS picks a failing listing.
+SWNOW=1798150000
+SWDEAD=$(( 99000 + RANDOM % 900 )); while ps -p "$SWDEAD" >/dev/null 2>&1; do SWDEAD=$((SWDEAD+1)); done
+cat > "$WORK/sweep-ps" <<'SWPSEOF'
+#!/bin/bash
+s=""; [ -f "$SWDIR/.sweep" ] && s=$(head -c 40 "$SWDIR/.sweep")
+printf 'seen=%s\n' "$s" >> "$SWLOG"
+case ${SWPS:-ok} in
+  ok) exec /bin/ps "$@" ;;
+  empty) exit 0 ;;
+  fail) exit 1 ;;
+  partial) echo 1; exit 1 ;;
+esac
+SWPSEOF
+chmod +x "$WORK/sweep-ps"
+sed "s#/bin/ps -A#$WORK/sweep-ps -A#" "$SL/lib/collect.sh" > "$WORK/swlib.sh"
+sed 's/read -r -n 32 /read -r /' "$WORK/swlib.sh" > "$WORK/swlib-nocap.sh"
+cat > "$WORK/sweep.sh" <<'SWDEOF'
+#!/bin/bash
+# $1=collect.sh copy $2=cwd|state $3=frame epoch; HOME, SWDIR, SWLOG, SWPID from the environment
+. "$1"
+cd "$HOME" || exit 1
+[ -z "${SWPLANT:-}" ] || ln -s "$SWPLANT" "$SWDIR/.sweep.$$"
+case $2 in
+  cwd)   cwdmap_update /tmp/swcwd "$SWPID" "$3" ;;
+  state) SESSION_STATE_CMD="$HOME/fake-state"; state_update "$SWPID" "$3" ;;
+esac
+SWDEOF
+swsetup() {  # $1=cwd|state → fresh HOME, records directory with one record of a gone pid, empty listing log
+  SWH="$WORK/swhome"; rm -rf "$SWH"; mkdir -p "$SWH/.claude"
+  case $1 in cwd) SWDIR="$SWH/.claude/sl-cwd" ;; state) SWDIR="$SWH/.claude/sl-state" ;; esac
+  mkdir -p "$SWDIR"; echo old > "$SWDIR/$SWDEAD"; SWLOG="$SWH/ps.log"; : > "$SWLOG"
+  printf '#!/bin/bash\n[ -f "$HOME/state.fail" ] && exit 1\nprintf "RUN\\t\\tx\\n"\n' > "$SWH/fake-state"; chmod +x "$SWH/fake-state"
+}
+swjob() {  # $1=cwd|state $2=frame epoch $3=collect.sh copy (default swlib.sh) → whatever the job prints
+  env HOME="$SWH" SWDIR="$SWDIR" SWLOG="$SWLOG" SWPID="$$" bash "$WORK/sweep.sh" "${3:-$WORK/swlib.sh}" "$1" "$2" 2>&1
+}
+swlistings() { grep -c '' "$SWLOG"; }
+swbad() { echo "  ★ FAIL $*"; swfail=1; }
+swswept() {  # $1=label $2=expected listings → that many listings, and the gone pid's record is deleted iff there was one
+  [ "$(swlistings)" = "$2" ] || swbad "$1 listings $(swlistings) != $2"
+  if [ "$2" = 0 ]; then [ -e "$SWDIR/$SWDEAD" ] || swbad "$1 the gone pid's record was deleted without a due sweep"
+  else [ ! -e "$SWDIR/$SWDEAD" ] || swbad "$1 the gone pid's record was not deleted"; fi
+}
+swstamp() {  # $1=label $2=expected content → .sweep is a regular file (not a link), mode 600, holding it
+  [ -f "$SWDIR/.sweep" ] && [ ! -L "$SWDIR/.sweep" ] || { swbad "$1 .sweep is not a regular file"; return; }
+  [ "$(cat "$SWDIR/.sweep")" = "$2" ] || swbad "$1 .sweep holds [$(head -c 40 "$SWDIR/.sweep")] not [$2]"
+  [ "$(stat -f '%Lp' "$SWDIR/.sweep")" = 600 ] || swbad "$1 .sweep mode $(stat -f '%Lp' "$SWDIR/.sweep") != 600"
+}
+swclean() {  # $1=label → nothing but pid records and .sweep in the records directory
+  local x; x=$(ls -A "$SWDIR" | grep -v -e '^[0-9][0-9]*$' -e '^\.sweep$')
+  [ -z "$x" ] || swbad "$1 left in the records directory: [$x]"
+}
+swmine() {  # $1=label $2=cwd|state → this pane's record was written by the job
+  case $2 in
+    cwd)   [ "$(cat "$SWDIR/$$" 2>/dev/null)" = /tmp/swcwd ] || swbad "$1 the pane's directory was not published" ;;
+    state) case "$(cat "$SWDIR/$$" 2>/dev/null)" in "V1 "*" RUN"$'\t') ;; *) swbad "$1 the pane's state record was not written" ;; esac ;;
+  esac
+}
+swms() { perl -MTime::HiRes=time -e 'printf "%d", time*1000'; }
+sweep_cases() {  # $1=label prefix $2=cwd|state — the rules both records directories share
+  local L=$1 k=$2 v age want out i c t0 capped uncapped
+  # 1: a 10 s old stamp skips the sweep, the pane's record is still written
+  swsetup $k; echo $((SWNOW-10)) > "$SWDIR/.sweep"; echo stale > "$SWDIR/$$"
+  swjob $k $SWNOW >/dev/null
+  swswept "$L-1 fresh stamp" 0; swmine "$L-1" $k
+  [ "$(cat "$SWDIR/.sweep")" = $((SWNOW-10)) ] || swbad "$L-1 the fresh stamp was rewritten"
+  # 2: due table
+  for v in none:1 0:0 59:0 60:1; do
+    age=${v%:*}; want=${v#*:}; swsetup $k; [ "$age" = none ] || echo $((SWNOW-age)) > "$SWDIR/.sweep"
+    swjob $k $SWNOW >/dev/null; swswept "$L-2 age $age" "$want"
+  done
+  # 3: 23 panes one after another within 60 s share one listing
+  swsetup $k; i=0; while [ $i -lt 23 ]; do swjob $k $((SWNOW+i*2)) >/dev/null; i=$((i+1)); done
+  [ "$(swlistings)" = 1 ] || swbad "$L-3 23 jobs started $(swlistings) listings, not 1"
+  # 4: unusable stamps: sweep now, print nothing, leave the frame's time
+  for c in '' abc 0179814999 '1798149990 x' ' 1798149990' 'a[$(touch pwned)]' 1000000000000 $((SWNOW+1)) FIFO; do
+    swsetup $k
+    if [ "$c" = FIFO ]; then mkfifo "$SWDIR/.sweep"; else printf '%s\n' "$c" > "$SWDIR/.sweep"; chmod 600 "$SWDIR/.sweep"; fi
+    out=$(swjob $k $SWNOW)
+    [ -z "$out" ] || swbad "$L-4 [$c] the job printed [$out]"
+    swswept "$L-4 [$c]" 1; swstamp "$L-4 [$c]" $SWNOW; swclean "$L-4 [$c]"
+    [ -z "$(find "$SWH" -name pwned)" ] || swbad "$L-4 [$c] the stamp's content was executed"
+  done
+  swsetup $k; mkdir "$SWDIR/.sweep"
+  out=$(swjob $k $SWNOW); [ -z "$out" ] || swbad "$L-4 directory: the job printed [$out]"
+  swswept "$L-4 directory" 1; swclean "$L-4 directory"
+  [ -d "$SWDIR/.sweep" ] && [ -z "$(ls -A "$SWDIR/.sweep")" ] || swbad "$L-4 the directory at .sweep changed"
+  # 5: a linked stamp is replaced, never followed
+  swsetup $k; echo $((SWNOW-10)) > "$SWH/target"; ln -s "$SWH/target" "$SWDIR/.sweep"
+  swjob $k $SWNOW >/dev/null; swswept "$L-5 link to a file" 1; swstamp "$L-5 link to a file" $SWNOW
+  [ "$(cat "$SWH/target")" = $((SWNOW-10)) ] || swbad "$L-5 the link's target was changed"
+  swsetup $k; mkdir "$SWH/target.d"; ln -s "$SWH/target.d" "$SWDIR/.sweep"
+  swjob $k $SWNOW >/dev/null; swswept "$L-5 link to a directory" 1; swstamp "$L-5 link to a directory" $SWNOW
+  [ -z "$(ls -A "$SWH/target.d")" ] || swbad "$L-5 a file was written into the link's target directory"
+  # 6: a failed listing deletes nothing and the next attempt comes 60 s later
+  for v in empty fail partial; do
+    swsetup $k; SWPS=$v swjob $k $SWNOW >/dev/null
+    [ "$(swlistings)" = 1 ] && [ -e "$SWDIR/$SWDEAD" ] || swbad "$L-6 $v: listings $(swlistings), or a record was deleted"
+    swstamp "$L-6 $v" $SWNOW; swclean "$L-6 $v"
+    SWPS=$v swjob $k $((SWNOW+59)) >/dev/null; [ "$(swlistings)" = 1 ] || swbad "$L-6 $v: listed again within 60 s"
+    swjob $k $((SWNOW+60)) >/dev/null; swswept "$L-6 $v then 60 s later" 2
+  done
+  # 7: at most 32 bytes of the stamp are read; the control without the limit must be clearly slower
+  swsetup $k; head -c 4000000 /dev/zero | tr '\0' 1 > "$SWH/big"
+  cp "$SWH/big" "$SWDIR/.sweep"; t0=$(swms); swjob $k $SWNOW >/dev/null; capped=$(( $(swms) - t0 )); swswept "$L-7 large stamp" 1
+  cp "$SWH/big" "$SWDIR/.sweep"; t0=$(swms); swjob $k $SWNOW "$WORK/swlib-nocap.sh" >/dev/null; uncapped=$(( $(swms) - t0 ))
+  if cmp -s "$WORK/swlib.sh" "$WORK/swlib-nocap.sh"; then swbad "$L-7 the variant without the 32 byte limit was not made"
+  else [ "$uncapped" -gt $((capped*3)) ] && [ $((uncapped-capped)) -gt 500 ] || swbad "$L-7 limited ${capped} ms, unlimited ${uncapped} ms"; fi
+  # 8: whatever sits at the job's temporary name is left alone, and the sweep still runs
+  swsetup $k; echo keep > "$SWH/target"; SWPLANT="$SWH/target" swjob $k $SWNOW >/dev/null
+  swswept "$L-8 planted temp link" 1
+  [ "$(cat "$SWH/target")" = keep ] || swbad "$L-8 the planted link's target was changed"
+  [ "$(find "$SWDIR" -type l -name '.sweep.*' | grep -c '')" = 1 ] || swbad "$L-8 the planted link was removed or replaced"
+  # 9: the stamp is in place before the processes are listed
+  swsetup $k; swjob $k $SWNOW >/dev/null
+  [ "$(cat "$SWLOG")" = "seen=$SWNOW" ] || swbad "$L-9 at listing time: [$(cat "$SWLOG")]"
+  swclean "$L-9"
+}
+
 # Baseline: content width W in the separated (no-width) fallback. Boundary cases derive from W dynamically.
 W=$(run 0 "$J" | vw)
 echo "baseline content width W=$W (separated mode; lw+rw=$((W-EDGE_PAD)))"
@@ -2296,7 +2418,7 @@ OPENER="$SL/scripts/open-pane-dir.sh"
 rm -rf "$CWDMAP"
 run 140 "$J" >/dev/null
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -d "$CWDMAP" ] && [ -n "$(ls -A "$CWDMAP" 2>/dev/null)" ] && break; sleep 0.2; done   # detached job
-pub=$(ls -A "$CWDMAP" 2>/dev/null | head -1)
+pub=$(ls -A "$CWDMAP" 2>/dev/null | grep '^[0-9][0-9]*$' | head -1)
 if [ -z "$pub" ]; then echo "  ★ FAIL CLK nothing published"; cbad=1; else
   case $pub in ''|*[!0-9]*) echo "  ★ FAIL CLK record not keyed by pid: [$pub]"; cbad=1 ;; esac
   [ "$(cat "$CWDMAP/$pub" 2>/dev/null)" = "$SL" ] || { echo "  ★ FAIL CLK published dir [$(cat "$CWDMAP/$pub" 2>/dev/null)] != [$SL]"; cbad=1; }
@@ -2306,7 +2428,12 @@ if [ -z "$pub" ]; then echo "  ★ FAIL CLK nothing published"; cbad=1; else
 fi
 # a pane that is gone must not leave its directory behind forever (pid 1 is alive and must survive; a free high pid must not)
 deadpid=$(( 99000 + RANDOM % 900 )); while kill -0 "$deadpid" 2>/dev/null; do deadpid=$((deadpid+1)); done
+# the frame hands its own time to the job: the first sweep leaves it in .sweep
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$CWDMAP/.sweep" ] && break; sleep 0.2; done
+clkst=$(cat "$CWDMAP/.sweep" 2>/dev/null); clkage=$(( $(date +%s) - ${clkst:-0} ))
+[ "$clkage" -ge 0 ] && [ "$clkage" -le 30 ] || { echo "  ★ FAIL CLK-SW0 a rendered frame left no sweep stamp with its time: [$clkst]"; cbad=1; }
 echo /tmp > "$CWDMAP/$deadpid"; echo /tmp > "$CWDMAP/1"; echo /tmp > "$CWDMAP/not-a-pid"
+rm -f "$CWDMAP/.sweep"   # otherwise the second frame falls inside the 60 s limit
 run 140 "$J" >/dev/null
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$CWDMAP/$deadpid" ] || break; sleep 0.2; done
 [ -f "$CWDMAP/$deadpid" ] && { echo "  ★ FAIL CLK dead pane record not reaped"; cbad=1; }
@@ -2338,6 +2465,26 @@ grep -qF "unexpected tty: $clkp" "$CLKARGS" 2>/dev/null \
   || { echo "  ★ FAIL CLK notification did not receive the message as a plain argument"; cbad=1; }
 grep -A1 -x -e '-e' "$CLKARGS" 2>/dev/null | grep -qF 'do shell script' \
   && { echo "  ★ FAIL CLK the message was spliced into the AppleScript source"; cbad=1; }
+swfail=0
+sweep_cases CLK-SW cwd
+# a records directory that is a link to a directory: published and swept on every frame, the stamp neither read nor written
+for v in fresh none; do
+  swsetup cwd; rmdir_t="$SWH/elsewhere"; mv "$SWDIR" "$rmdir_t"; ln -s "$rmdir_t" "$SWDIR"
+  [ "$v" = none ] || echo $((SWNOW-10)) > "$rmdir_t/.sweep"
+  swjob cwd $SWNOW >/dev/null; swswept "CLK-SW10 linked dir, stamp $v" 1; swmine "CLK-SW10 $v" cwd
+  echo old > "$SWDIR/$SWDEAD"; swjob cwd $((SWNOW+1)) >/dev/null; swswept "CLK-SW10 linked dir, stamp $v, next frame" 2
+  if [ "$v" = none ]; then [ ! -e "$rmdir_t/.sweep" ] || swbad "CLK-SW10 a stamp was created through the link"
+  else [ "$(cat "$rmdir_t/.sweep")" = $((SWNOW-10)) ] || swbad "CLK-SW10 the stamp behind the link was changed"; fi
+done
+# a records link that leads to no directory (dangling, to a file): nothing published, nothing listed, link left as it is
+for v in dangling file; do
+  swsetup cwd; rm -rf "$SWDIR"; [ "$v" = dangling ] || echo keep > "$SWH/$v"; ln -s "$SWH/$v" "$SWDIR"
+  swjob cwd $SWNOW >/dev/null
+  [ "$(swlistings)" = 0 ] && [ -L "$SWDIR" ] && [ "$(readlink "$SWDIR")" = "$SWH/$v" ] || swbad "CLK-SW11 $v link: listed or changed"
+  if [ "$v" = file ]; then [ "$(cat "$SWH/$v")" = keep ] || swbad "CLK-SW11 the link's file was changed"
+  else [ ! -e "$SWH/$v" ] || swbad "CLK-SW11 the dangling link's target was created"; fi
+done
+[ "$swfail" -eq 0 ] && echo "  CLK-SW sweep at most once per 60 s: skip, due table, 23 panes, unusable and linked stamps, linked directory, failed listing, temp files OK" || cbad=1
 [ "$cbad" -eq 0 ] && echo "  CLK publish + reap + private perms + disable + opener guards + inert notification text OK" || fail=1
 
 echo "── Q. alternate-billing quota field"
@@ -4247,7 +4394,7 @@ st8rec=$(cat "$STH/.claude/sl-state/$st8p" 2>/dev/null)
 case "$st8rec" in "V1 "[0-9]*" WAIT-TOOL"$'\t'"Bash 2m") ;; *) echo "  ★ FAIL ST-8 record [$st8rec]"; stbad=1 ;; esac
 [ "$(stat -f '%Lp' "$STH/.claude/sl-state" 2>/dev/null)" = 700 ] || { echo "  ★ FAIL ST-8 sl-state mode $(stat -f '%Lp' "$STH/.claude/sl-state" 2>/dev/null) != 700"; stbad=1; }
 [ "$(stat -f '%Lp' "$STH/.claude/sl-state/$st8p" 2>/dev/null)" = 600 ] || { echo "  ★ FAIL ST-8 record mode != 600"; stbad=1; }
-[ -z "$(ls -A "$STH/.claude/sl-state" 2>/dev/null | grep -v '^[0-9][0-9]*$')" ] || { echo "  ★ FAIL ST-8 a temp file was left: [$(ls -A "$STH/.claude/sl-state" | tr '\n' ' ')]"; stbad=1; }
+[ -z "$(ls -A "$STH/.claude/sl-state" 2>/dev/null | grep -v -e '^[0-9][0-9]*$' -e '^\.sweep$')" ] || { echo "  ★ FAIL ST-8 a temp file was left: [$(ls -A "$STH/.claude/sl-state" | tr '\n' ' ')]"; stbad=1; }
 stwrap "$SL" "$STH" 'streg busy; stfake 0 "WAIT-TOOL\tBash 2m\tmy name\n"' "200 w 201" "$STJ" "$WORK/st8b"
 sttail "ST-8 next frame reads the job's record" "$WORK/st8b.c201" "  main* +12/-3 │ wait cmd Bash 2m"
 # ST-9 (1.6 a) a failing or silent command, or one printing an unknown tag, leaves the previous record byte-identical (its
@@ -4329,6 +4476,22 @@ if [ "$STBASE_OK" = yes ]; then
   st15 "command not executable" "$SL"
   chmod 755 "$STH/.claude/scripts/session-state.py"
 fi
+# ST-16 a frame's job leaves the frame's time in sl-state/.sweep
+stwrap "$SL" "$STH" 'streg busy; stfake 0 "RUN\t\tx\n"' "200 w" "$STJ" "$WORK/st16"
+stjobwait "$STH"
+st16=$(cat "$STH/.claude/sl-state/.sweep" 2>/dev/null); st16age=$(( $(date +%s) - ${st16:-0} ))
+[ "$st16age" -ge 0 ] && [ "$st16age" -le 30 ] || { echo "  ★ FAIL ST-16 a rendered frame left no sweep stamp with its time: [$st16]"; stbad=1; }
+swfail=0
+sweep_cases ST-SW state
+# a failing script leaves the record as it was and a due sweep still runs
+swsetup state; : > "$SWH/state.fail"; echo "V1 1 RUN" > "$SWDIR/$$"
+swjob state $SWNOW >/dev/null; swswept "ST-SW10 failing script" 1; swstamp "ST-SW10 failing script" $SWNOW
+[ "$(cat "$SWDIR/$$")" = "V1 1 RUN" ] || swbad "ST-SW10 the previous record changed"
+# a linked sl-state is left alone: nothing written, listed or deleted
+swsetup state; mv "$SWDIR" "$SWH/elsewhere"; ln -s "$SWH/elsewhere" "$SWDIR"
+swjob state $SWNOW >/dev/null
+[ "$(swlistings)" = 0 ] && [ "$(ls -A "$SWH/elsewhere")" = "$SWDEAD" ] || swbad "ST-SW11 a linked sl-state was listed, written or swept"
+[ "$swfail" -eq 0 ] && echo "  ST-SW sweep at most once per 60 s: skip, due table, 23 panes, unusable and linked stamps, linked directory, failed listing, temp files OK" || stbad=1
 [ "$stbad" -eq 0 ] && echo "  ST decision table, freshness, sanitizing, colours, right half, steps 11/12, fallback join, writer (700/600, no wait, keep on failure, reap by pid), links, future epoch, no-git, off switch = pre-change build OK" || fail=1
 
 echo "── EFF. EFFORT MODE: ultracode from attachment records, /effort output and the claude argv fallback; latest event wins; quoted text never counts"
