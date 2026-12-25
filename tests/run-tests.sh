@@ -135,7 +135,7 @@ chk() { if "$@"; then :; else echo "  ★ FAIL"; fail=1; fi; }
 # line per listing, holding what .sweep contained at that moment; SWPS picks a failing listing.
 # The workers run under /bin/bash, the 3.2 target (its byte-by-byte read is also what makes the 32 byte limit measurable).
 SWNOW=1798150000
-SWDEAD=$(( 99000 + RANDOM % 900 )); while ps -p "$SWDEAD" >/dev/null 2>&1; do SWDEAD=$((SWDEAD+1)); done
+SWDEAD=999999   # above the macOS pid ceiling (99998), so no process can take it while a case runs
 cat > "$WORK/sweep-ps" <<'SWPSEOF'
 #!/bin/bash
 s=""; [ -f "$SWDIR/.sweep" ] && s=$(head -c 40 "$SWDIR/.sweep")
@@ -209,9 +209,14 @@ sweep_cases() {  # $1=label prefix $2=cwd|state — the rules both records direc
   swsetup $k; i=0; while [ $i -lt 23 ]; do swjob $k $((SWNOW+i*2)) >/dev/null; i=$((i+1)); done
   [ "$(swlistings)" = 1 ] || swbad "$L-3 23 jobs started $(swlistings) listings, not 1"
   # 4: unusable stamps: sweep now, print nothing, leave the frame's time
-  for c in '' abc 0179814999 '1798149990 x' ' 1798149990' 'a[$(touch pwned)]' 1000000000000 $((SWNOW+1)) FIFO; do
+  for c in '' abc 0179814999 '1798149990 x' ' 1798149990' 'a[$(touch pwned)]' 1000000000000 $((SWNOW+1)) NUL FIFO; do
     swsetup $k
-    if [ "$c" = FIFO ]; then mkfifo "$SWDIR/.sweep"; else printf '%s\n' "$c" > "$SWDIR/.sweep"; chmod 600 "$SWDIR/.sweep"; fi
+    # NUL: a fresh second followed by a NUL byte and more bytes; the first line is not just digits, so it is unusable
+    case "$c" in
+      FIFO) mkfifo "$SWDIR/.sweep" ;;
+      NUL)  printf '%s\0junk\n' $((SWNOW-10)) > "$SWDIR/.sweep"; chmod 600 "$SWDIR/.sweep" ;;
+      *)    printf '%s\n' "$c" > "$SWDIR/.sweep"; chmod 600 "$SWDIR/.sweep" ;;
+    esac
     out=$(swjob $k $SWNOW)
     [ -z "$out" ] || swbad "$L-4 [$c] the job printed [$out]"
     swswept "$L-4 [$c]" 1; swstamp "$L-4 [$c]" $SWNOW; swclean "$L-4 [$c]"

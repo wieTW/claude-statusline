@@ -830,9 +830,11 @@ sweep_records() {   # $1=records directory $2=epoch of the frame ("" = neither r
     if [ -n "$now" ]; then
         stamp="$dir/$SWEEP_STAMP"
         # untrusted: only a regular file is opened, at most 32 bytes of it are read (-d '' so NUL bytes cannot stretch the
-        # read), and only a canonical number reaches the arithmetic, which would otherwise evaluate it as an expression
+        # read), and only a canonical number reaches the arithmetic, which would otherwise evaluate it as an expression.
+        # The newline after the digits is required: the read stops at a NUL, so digits followed by a NUL and more bytes
+        # would otherwise pass as a whole first line. The writer below always ends the line.
         [ ! -f "$stamp" ] || [ -L "$stamp" ] || IFS= read -r -n 32 -d '' last 2>/dev/null < "$stamp"
-        re=$'^[1-9][0-9]{0,11}(\n|$)'
+        re=$'^[1-9][0-9]{0,11}\n'
         if [[ $last =~ $re ]]; then
             last=${BASH_REMATCH[0]%$'\n'}
             [ "$last" -le "$now" ] && [ $(( now - last )) -lt "$SWEEP_EVERY" ] && return 0
